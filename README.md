@@ -11,7 +11,7 @@ Choose your dump, wait a few minutes and save `PortableKart.zip`. The dump stays
 ## What you need
 
 - An unmodified dump of the first USA release: game code `AMCE`, version 0, 32 MB, SHA-1 `691e00d9a5dd80b04f80cc7559503e8b06848785`. Other regions don't work.
-- A computer with a recent Chrome, Edge or Safari. Firefox works too but takes much longer.
+- A computer with a recent Chrome, Edge or Safari. Firefox works too but can take 20 minutes.
 - A PSP-2000, PSP-3000 or PSP Go with custom firmware, or PPSSPP. The PSP-1000 does not have enough memory.
 
 Unzip the file and copy its `PSP` folder to the root of the memory card.
