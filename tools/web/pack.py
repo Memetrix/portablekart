@@ -29,5 +29,5 @@ for n in ["kit/kit.tar.gz"] + [f"tools/{t}.wasm" for t in ("cc1", "as", "ld", "f
     d = open(O + "/" + n, "rb").read(); files[n] = [len(d), hashlib.sha256(d).hexdigest()]
 eb = hashlib.sha256(open(S + "/EBOOT.PBP", "rb").read()).hexdigest()
 open(O + "/config.js", "w").write("// Generated: the files the page downloads (size, SHA-256) and the finished EBOOT.PBP every correct build gives.\n"
-  "const PK = " + json.dumps({"version": "0.1", "dump": "691e00d9a5dd80b04f80cc7559503e8b06848785", "dumpBytes": 33554432, "eboot": eb, "files": files}, indent=1) + ";\n")
+  "const PK = " + json.dumps({"version": "0.2", "dump": "691e00d9a5dd80b04f80cc7559503e8b06848785", "dumpBytes": 33554432, "eboot": eb, "files": files}, indent=1) + ";\n")
 print(open(O + "/config.js").read())

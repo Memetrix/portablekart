@@ -22,11 +22,13 @@ Unzip the file and copy its `PSP` folder to the root of the memory card.
 - 16:9 with the race HUD in the corners and a track map, menus on one screen
 - Music and sound effects
 - Saves
-- Multiplayer nearby (ad hoc) and online through a lobby server. The [server](server/README.md) is here, so anyone can run one.
+- Balloon Battle's microphone: blow into the PSP-3000's or the PSP Go's, or hold SELECT
+- Multiplayer in PPSSPP, nearby (ad hoc) and online through a lobby server. On a real PSP it doesn't connect yet, see below. The [server](server/README.md) is here, so anyone can run one.
 
 ## Known issues
 
-- This exact build has been tested in PPSSPP, not on a real PSP yet. Earlier builds ran on a PSP Go.
+- Tested on a PSP Go and in PPSSPP.
+- Online multiplayer doesn't connect on a real PSP yet: the game stays at CONNECTING TO THE SERVER. Press ○ to leave. Nearby multiplayer has not been tried on real consoles, and multiplayer has not been played in this version.
 - The PSP-1000 has half the memory of the later models. The game fits into it, with plainer HUD lettering, but this has been tested only in PPSSPP set to PSP-1000.
 - On a PSP Go without a memory card, the game can stop for about 30 seconds while it reads from the internal storage. With the game on a memory card this did not happen.
 
