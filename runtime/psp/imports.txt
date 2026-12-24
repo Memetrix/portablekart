@@ -1,4 +1,6 @@
 sceAudioChReserve
+sceAudioInputBlocking
+sceAudioInputInit
 sceAudioOutputBlocking
 sceAudioSRCChReserve
 sceAudioSRCOutputBlocking

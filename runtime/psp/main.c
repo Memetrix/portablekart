@@ -1946,6 +1946,8 @@ int main(int argc, char **argv) {
     psp_audio_boot();
     eftest("5 audio channel open");
     crash_start();
+    void psp_mic_start(int test);
+    psp_mic_start(read_number_file("mkds_mic_test") != 0);
     BOOT_MARK("crash");
     check_image();
     if (game_file("mkds_readtest")) { /* how fast the console reads a big file: the EBOOT itself */

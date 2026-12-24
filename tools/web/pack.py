@@ -19,7 +19,7 @@ with tarfile.open(fileobj=b, mode="w", format=tarfile.USTAR_FORMAT) as t:
 open(O + "/kit/kit.tar.gz", "wb").write(gzip.compress(b.getvalue(), 9, mtime=0))
 src = sorted(f for f in os.listdir(P + "/runtime/src") if f.endswith(".c") and f != "render3d_soft.c")
 rt = ["rt/runtime/src/" + f[:-2] + ".o" for f in src] + ["rt/runtime/psp/" + f + ".o" for f in
-      "main render3d_ge obj_ge bg_ge radar ui net_psp audio hud_up memstub crash/MkdsCrash net/MkdsNet".split()]
+      "main render3d_ge obj_ge bg_ge radar ui net_psp audio hud_up mic memstub crash/MkdsCrash net/MkdsNet".split()]
 for r in rt: assert os.path.exists(K + "/" + r), r
 libs = "-lpspgum -lpspgu -lpspaudio -lpspctrl -lpsputility -lpsppower -lpsprtc -lpspdisplay -lpspge -lpspdebug -lm -lpspsdk -lc -lpspuser -lpspkernel " \
        "-lgcc -lm --start-group -lpthreadglue -lpthread -lcglue -lc --end-group -lpsputility -lpsprtc -lpspnet_inet -lpspnet_resolver -lpspsdk -lpspmodinfo -lpspuser -lgcc"

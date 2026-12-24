@@ -90,7 +90,7 @@ PSP_EXTRA ?= -DRT_TRUST_SITES
 PSP_CFLAGS := $(PSP_EXTRA) -O2 -G0 -march=allegrex -ffixed-23 -fno-strict-aliasing -fwrapv -ffp-contract=off -Iruntime/include -I$(GEN) \
               -I$(PSPSDK)/include -D_PSP_FW_VERSION=600 -w
 PSP_RT_C := $(filter-out runtime/src/render3d_soft.c,$(RT_C)) runtime/psp/main.c runtime/psp/render3d_ge.c runtime/psp/obj_ge.c \
-            runtime/psp/bg_ge.c runtime/psp/radar.c runtime/psp/ui.c runtime/psp/net_psp.c runtime/psp/audio.c runtime/psp/hud_up.c
+            runtime/psp/bg_ge.c runtime/psp/radar.c runtime/psp/ui.c runtime/psp/net_psp.c runtime/psp/audio.c runtime/psp/hud_up.c runtime/psp/mic.c
 PSP_RT_S := runtime/psp/memstub.S runtime/psp/crash/MkdsCrash.S runtime/psp/net/MkdsNet.S $(if $(PSP_KPROF),runtime/psp/kprof/MkdsKprof.S) $(if $(PSP_ME),runtime/psp/me/MkdsMe.S)
 PSP_OBJ = $(patsubst %.c,$(PSP_DIR)/%.o,$(GEN_C) $(PSP_RT_C)) $(patsubst %.S,$(PSP_DIR)/%.o,$(PSP_RT_S))
 PSP_DIR ?= build/psp

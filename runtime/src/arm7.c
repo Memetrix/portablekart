@@ -208,8 +208,7 @@ static void rtc_word(u32 w) {
 }
 
 /* --- microphone (balloon battle blows into it): commands acknowledged with their code and result
- * 0 like the power manager's; no samples arrive (the PSP has no microphone the game could use), but
- * auto sampling's start (41: flags, buffer, size, timer rate, as 16-bit halves) leaves its ring buffer
+ * 0 like the power manager's; auto sampling's start (41: flags, buffer, size, timer rate, as 16-bit halves) leaves its ring buffer
  * silent and the last sampled address (HW_MIC_LAST_ADDRESS, 027FFF90) at the buffer's start, as a
  * DS with a quiet microphone would have it somewhere in the buffer. Left at 0, the battle's blow
  * detector (0201EC30) took (0 - buffer) & 0xFFFF, ~37 KB, as the newest sample's offset and scanned
@@ -217,6 +216,26 @@ static void rtc_word(u32 w) {
 
 static u16 mic_pkt[8];
 static int mic_n;
+static u32 mic_buf, mic_size;
+volatile int g_mic_on;   /* the game samples: the platform listens (runtime/psp/mic.c) */
+volatile int g_mic_blow; /* and says here that somebody blows into the microphone */
+
+/* The detector is tuned to the DS's own microphone (the level, the crossings a second, how their lengths
+ * spread), which no other one matches: the platform decides what a blow is, and the game hears this one,
+ * which passes at each of the detector's three settings. The rest is the game's: a balloon takes a second,
+ * off the gas and the brake. */
+static void mic_frame(void) {
+    static const u8 len[] = {6, 25, 29, 7, 16, 14, 27, 28, 15, 10, 6, 22, 82, 27, 27, 20, 11, 17, 12, 28, 12, 22, 90, 13,
+                             15, 8, 30, 11, 31, 30, 20, 8, 21, 19, 66, 11, 26, 19, 20, 24, 8, 15, 20, 9, 10, 21, 21};
+    static int was;
+    if (!g_mic_on) was = 0;
+    if (!g_mic_on || g_mic_blow == was) return;
+    was = g_mic_blow;
+    u8 *p = g_main + (mic_buf & 0x3FFFFF);
+    memset(p, 0, mic_size);
+    for (u32 k = 0, o = 0; was && k < sizeof len; k++)
+        for (u32 i = 0; i < len[k] && o < mic_size; i++) p[o++] = (u8)(i < len[k] / 2u ? 119 : -119);
+}
 
 static void mic_word(u32 w) {
     u32 d = PXI_DATA(w);
@@ -233,8 +252,10 @@ static void mic_word(u32 w) {
             if (type == 0 || (type & 2))
                 for (u32 i = 0; i < size; i++) g_main[(buf + i) & 0x3FFFFF] = type & 2 ? 0 : 0x80;
             MAIN32(0x027FFF90) = buf;
+            mic_buf = buf, mic_size = size, g_mic_on = (type & 3) == 2; /* (signed 8-bit, the battle's) */
         }
     }
+    if (cmd == 0x42) g_mic_on = 0;
     if (logged[TAG_MIC]++ < 16) {
         plat_log("ipc: mic command %02X:", cmd);
         for (int i = 0; i < mic_n; i++) plat_log(" %04X", mic_pkt[i]);
@@ -466,6 +487,7 @@ static void pen_sample(void) {
     was_down = down;
 }
 
+u32 g_keys; /* this frame's keys, as the game gets them */
 void wm_vblank(void);
 void arm7_vblank(void) {
     pen_sample();
@@ -474,7 +496,8 @@ void arm7_vblank(void) {
     /* X/Y buttons and the hinge come from the ARM7 (EXTKEYIN) through the shared area */
     /* already in KEYINPUT positions (the SDK ORs it in): bit 10 X, 11 Y, 13 debug, 1 = released;
      * bit 15 set would mean the lid is closed */
-    u32 keys = plat_keys();
+    mic_frame();
+    u32 keys = g_keys = plat_keys();
     u16 ext = 0x2C00;
     if (keys & (1 << 10)) ext &= ~0x0400;
     if (keys & (1 << 11)) ext &= ~0x0800;
