@@ -16,8 +16,8 @@ The builder page also serves these programs and libraries, unmodified:
 
 The programs were compiled to WebAssembly with Emscripten 4.0.20 by `tools/web/toolchain.sh`. The complete source archives of GCC, Binutils, GMP, MPFR, MPC, PSPSDK and pthread-embedded are attached to the [toolchain-sources](https://github.com/Memetrix/portablekart/releases/tag/toolchain-sources) release.
 
-The menus use the Nunito typeface, SIL Open Font License 1.1, `licenses/Nunito-OFL.txt`.
+The port's menus use the Nunito typeface (`licenses/Nunito-OFL.txt`), the builder page uses Barlow Condensed, Cutive and Kalam (`licenses/BarlowCondensed-OFL.txt`, `licenses/Cutive-OFL.txt`, `licenses/Kalam-OFL.txt`), all under the SIL Open Font License 1.1.
 
 Hardware behaviour was checked against GBATEK and, for some sound and geometry details, against how melonDS behaves.
 
-The page's pictures were made for this project (generated, then edited); none come from the game.
+The page's pictures were modelled and rendered for this project; none come from the game. The Bureau of Unlicensed Fun is a parody and does not exist.

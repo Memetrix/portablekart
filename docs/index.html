@@ -6,93 +6,104 @@
 <title>Build PortableKart for your PSP</title>
 <meta name="description" content="Builds PortableKart, a native PSP port, in your browser from your own cartridge dump. Nothing is uploaded.">
 <meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#1a6bf0">
-<link rel="icon" href="art/welcome.webp">
+<meta name="theme-color" content="#2b3036">
+<link rel="icon" href="art/emblem.svg" type="image/svg+xml">
 <link rel="stylesheet" href="page.css">
 <script src="config.js" defer></script>
 <script src="builder.js" defer></script>
-<script src="race.js" defer></script>
+<script src="file.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
 <main>
-<section id="screen" data-state="menu" aria-label="Builder">
-  <canvas id="road" aria-hidden="true"></canvas>
+<section id="desk">
+  <div id="folder">
+    <p class="tab" aria-hidden="true">Case 2005-<s>00</s></p>
+    <div id="screen" class="paper" data-state="menu" role="region" aria-label="Builder">
+      <header class="letterhead"><img src="art/emblem.svg" alt="" width="60" height="60"><p>Bureau of Unlicensed Fun<span>Seized files. Suspect: <b>M</b></span></p></header>
+      <img class="ink leaked" src="art/stamp-leaked.webp" alt="" width="624" height="206">
 
-  <div id="hud" aria-hidden="true">
-    <div class="slot"><img id="item" src="art/mode_missions.webp" alt=""></div>
-    <div class="lap"><b id="lap">Grid</b><span id="clock">0:00.000</span></div>
-    <div id="lights"><i></i><i></i><i></i></div>
-    <div class="big"><span id="percent">0</span><small>%</small></div>
-    <svg id="map" viewBox="0 0 220 120"><path class="edge" pathLength="100"/><path class="way" pathLength="100"/><path class="done" pathLength="100"/><g id="dots"></g><circle id="me" r="8"/></svg>
+      <div id="menu">
+        <h1>Build PortableKart from your own cartridge</h1>
+        <p>A 2005 dual-screen kart racer, running natively on the PSP. This page has no game in it: it makes one from your dump, right here in your browser. The dump is never uploaded.</p>
+        <input id="dump" type="file" accept=".nds,application/octet-stream" aria-describedby="status needs" disabled>
+        <label for="dump" class="tape">Choose your dump</label>
+        <p id="needs">Mario Kart DS, USA, a .nds file. You can also drop it anywhere on this page.</p>
+      </div>
+
+      <div id="work">
+        <div class="meter"><p><span id="percent">0</span>%</p><p id="clock">0:00.000</p></div>
+        <div id="report" aria-hidden="true"></div>
+      </div>
+
+      <div id="result" hidden>
+        <div class="verdict" aria-hidden="true"><img id="verdict" class="ink" src="art/stamp-released.webp" alt=""><img id="block" src="art/stamp.webp" alt="" width="760" height="434"></div>
+        <h2 id="title"></h2>
+        <p id="text"></p>
+        <div class="row"><a id="save" class="tape" hidden>Save PortableKart.zip</a><button id="again" type="button" class="plain">Choose another file</button></div>
+      </div>
+
+      <table id="times"><caption class="off">Build steps and times</caption><tbody></tbody></table>
+
+      <div id="bar">
+        <p id="status" role="status" aria-live="polite">Loading…</p>
+        <button id="cancel" type="button" class="plain" hidden>Cancel</button>
+        <a id="down" href="#install">How it works</a>
+        <progress id="progress" max="100" value="0" aria-label="Build progress" hidden></progress>
+      </div>
+    </div>
   </div>
-
-  <div id="menu">
-    <h1>Build PortableKart from your own cartridge</h1>
-    <p>A 2005 dual-screen kart racer, running natively on the PSP. This page has no game in it: it makes one from your dump, right here in your browser. The dump is never uploaded.</p>
-    <input id="dump" type="file" accept=".nds,application/octet-stream" aria-describedby="status needs" disabled>
-    <label for="dump" class="pill lit"><img src="art/mode_gp.webp" alt="" width="40" height="40">Choose your dump</label>
-    <p id="needs">Mario Kart DS, USA, a .nds file. You can also drop it anywhere on this screen.</p>
-  </div>
-
-  <div id="result" hidden>
-    <img id="prize" src="art/mode_gp.webp" alt="">
-    <h2 id="title"></h2>
-    <p id="text"></p>
-    <table id="times"><caption class="off">Build times</caption><tbody></tbody></table>
-    <div class="row"><a id="save" class="pill lit" hidden>Save PortableKart.zip</a><button id="again" type="button" class="pill">Choose another file</button></div>
-  </div>
-
-  <div id="bar">
-    <p id="status" role="status" aria-live="polite">Loading…</p>
-    <progress id="progress" class="off" max="100" value="0" aria-label="Build progress" hidden></progress>
-    <button id="cancel" type="button" hidden><i></i>Cancel</button>
-    <a id="down" href="#install"><i class="x"></i>How it works</a>
+  <div id="exhibits" aria-hidden="true">
+    <img class="console" src="art/console.webp" width="1240" height="988" alt="">
+    <img class="cartridge" src="art/cartridge.webp" width="900" height="745" alt="">
   </div>
 </section>
 <noscript><p class="nojs">This page needs JavaScript.</p></noscript>
 
-<section id="install" class="band blue">
-  <div class="wrap split">
-    <img class="poster" src="art/grid.webp" width="900" height="1200" alt="" loading="lazy">
-    <div>
-      <h2>From the dump to the PSP</h2>
-      <ol class="laps">
-        <li><h3>Build</h3><p>Choose your dump and keep this page open. A computer needs a few minutes. Chrome, Edge and Safari are the fastest; Firefox works, but can take 20 minutes. Phones usually don't have enough memory.</p></li>
-        <li><h3>Copy</h3><p>Unzip <code>PortableKart.zip</code>. It holds a <code>PSP</code> folder with your build and your dump. Copy that folder to the root of the memory card.</p></li>
-        <li><h3>Race</h3><p>Start PortableKart from the Game menu. The PSP needs custom firmware. In PPSSPP, open <code>EBOOT.PBP</code> from the unzipped folder.</p></li>
-      </ol>
-    </div>
+<section id="install" class="spread">
+  <div class="paper">
+    <h2>From the dump to the PSP</h2>
+    <ol>
+      <li><h3>Build</h3><p>Choose your dump and keep this page open. A computer needs a few minutes. Chrome, Edge and Safari are the fastest; Firefox works, but can take 20 minutes. Phones usually don't have enough memory.</p></li>
+      <li><h3>Copy</h3><p>Unzip <code>PortableKart.zip</code>. It holds a <code>PSP</code> folder with your build and your dump. Copy that folder to the root of the memory card.</p></li>
+      <li><h3>Race</h3><p>Start PortableKart from the Game menu. The PSP needs custom firmware. In PPSSPP, open <code>EBOOT.PBP</code> from the unzipped folder.</p></li>
+    </ol>
   </div>
+  <figure class="photo"><img src="art/photo-suspect.webp" width="1200" height="675" alt="An orange square with a white M plays a handheld at night, next to an empty jar labelled Profit."><figcaption>Suspect M. Motive: likes the game. Profit: zero.</figcaption></figure>
 </section>
 
-<section class="band slate">
-  <div class="wrap">
-    <h2>What you can play</h2>
-    <div id="modes">
-      <div class="info" aria-live="polite"><img id="mode-art" src="art/mode_gp.webp" alt=""><h3 id="mode-name">Grand Prix</h3><p id="mode-text">Four races for a cup, against seven computer drivers.</p></div>
-      <ul id="mode-list"></ul>
-    </div>
+<section id="charges" class="spread flip">
+  <div class="paper">
+    <h2>The charges: what you can play</h2>
+    <table>
+      <tr><th scope="row">Grand Prix</th><td>Four races for a cup, against seven computer drivers.</td></tr>
+      <tr><th scope="row">Time trials</th><td>You against the clock, with your lap times and a ghost to chase.</td></tr>
+      <tr><th scope="row">VS</th><td>Single races by your own rules: class, course and how hard the rivals are.</td></tr>
+      <tr><th scope="row">Battle</th><td>Pop balloons or collect shines in the arenas.</td></tr>
+      <tr><th scope="row">Missions</th><td>Short challenges, level by level, with a boss at the end of each.</td></tr>
+      <tr><th scope="row">Multiplayer</th><td>Nearby over ad hoc, or online through a lobby server that anyone can run. In PPSSPP only for now: a real PSP doesn't connect yet.</td></tr>
+    </table>
   </div>
+  <figure class="photo"><img src="art/photo-forty.webp" width="1200" height="675" alt="Forty square lawyers in black suits and red ties stand behind the orange square at its desk."><figcaption>We sent forty lawyers. None of them came back.</figcaption></figure>
 </section>
 
-<section class="band road">
-  <div class="wrap facts">
-    <div><h2>Which dump works</h2>
-      <p>Only the first USA release: game code <code>AMCE</code>, version 0, 32 MB. A trimmed dump of it works too. Its SHA-1 is <code>691e00d9a5dd80b04f80cc7559503e8b06848785</code>.</p>
-      <p>Make the dump yourself, from a cartridge you own. Please don't ask for dumps and don't share finished builds: a build contains the game.</p></div>
-    <div><h2>Which PSP works</h2>
-      <p>Every PSP with custom firmware, and PPSSPP. The PSP-1000 is an experiment: it has half the memory of the later models, so the HUD lettering is plainer there.</p>
-      <p>Tested on a PSP Go and in PPSSPP; the PSP-1000 only in PPSSPP. On a PSP Go, keep the game on a memory card: from the internal storage it can stop for about 30 seconds.</p></div>
+<section id="tags">
+  <div class="tag">
+    <h2>Which dump works</h2>
+    <p>Only the first USA release: game code <code>AMCE</code>, version 0, 32 MB. A trimmed dump of it works too. Its SHA-1 is <code>691e00d9a5dd80b04f80cc7559503e8b06848785</code>.</p>
+    <p>Make the dump yourself, from a cartridge you own. Please don't ask for dumps and don't share finished builds: a build contains the game.</p>
+  </div>
+  <div class="tag">
+    <h2>Which PSP works</h2>
+    <p>Every PSP with custom firmware, and PPSSPP. The PSP-1000 is an experiment: it has half the memory of the later models, so the HUD lettering is plainer there.</p>
+    <p>Tested on a PSP Go and in PPSSPP; the <span class="whole">PSP-1000</span> only in PPSSPP. On a PSP Go, keep the game on a memory card: from the internal storage it can stop for about 30 seconds.</p>
   </div>
 </section>
 </main>
 
 <footer>
-  <div class="wrap">
-    <nav><a href="https://github.com/Memetrix/portablekart">Source code</a><a href="https://github.com/Memetrix/portablekart/issues">Report a problem</a><a href="https://github.com/Memetrix/portablekart/blob/main/NOTICE.md">Credits and licences</a></nav>
-    <p>An unofficial fan project, not affiliated with or endorsed by Nintendo or Sony. Mario Kart is a trademark of Nintendo.</p>
-  </div>
+  <nav><a href="https://github.com/Memetrix/portablekart">Source code</a><a href="https://github.com/Memetrix/portablekart/issues">Report a problem</a><a href="https://github.com/Memetrix/portablekart/blob/main/NOTICE.md">Credits and licences</a></nav>
+  <p>The Bureau of Unlicensed Fun and its forty lawyers do not exist. This is a parody and an unofficial fan project, not affiliated with or endorsed by Nintendo or Sony. Mario Kart is a trademark of Nintendo.</p>
 </footer>
 </body>
 </html>
