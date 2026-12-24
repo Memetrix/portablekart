@@ -95,7 +95,7 @@ progress::-webkit-progress-value { background: var(--red); }
 progress::-moz-progress-bar { background: var(--red); }
 
 /* the exhibits, seen from above like the sheets */
-#exhibits { position: relative; aspect-ratio: 1; margin-left: -46px; }
+#exhibits { position: relative; aspect-ratio: 1 / 1.12; margin-left: -46px; }
 #exhibits img { position: absolute; max-width: none; }
 .console { width: 112%; left: 3%; top: 1%; }
 .cartridge { width: 66%; right: -2%; bottom: 0; }
