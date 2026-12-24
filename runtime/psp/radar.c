@@ -31,7 +31,10 @@ typedef struct {
     int bx0, by0, bx1, by1; /* texels in use (the whole-track view's bounds) */
 } LayerTex;
 static LayerTex lt[2]; /* BG2, BG3 */
-static u8 __attribute__((aligned(64))) tex_mem[2][TEX_MAX * TEX_MAX * 2];
+static u8 *tex_mem[2];
+void radar_alloc(void) {
+    for (int i = 0; i < 2; i++) tex_mem[i] = big_alloc(TEX_MAX * TEX_MAX * 2);
+}
 static u32 __attribute__((aligned(64))) tex_clut[2][256];
 static u32 frame_no;
 static float ring_c[SEGS + 1], ring_s[SEGS + 1]; /* unit circle */

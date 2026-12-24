@@ -218,7 +218,7 @@ static void dma_run(int ch) {
         } else if (ss == 4) {
             u32 left = n;
             while (left) {
-                u8 *p = g_pages[src >> PAGE_SHIFT];
+                u8 *p = g_pages[PAGE_OF(src)];
                 u32 in_page = (0x4000u - (src & PAGE_MASK)) >> 2;
                 u32 k = left < in_page ? left : in_page;
                 if (p) gx_fifo_block((const u32 *)(p + (src & (PAGE_MASK & ~3u))), k);
@@ -233,7 +233,7 @@ static void dma_run(int ch) {
         /* plain copy: memcpy between mapped pages, the slow path for I/O */
         u32 left = n * 4;
         while (left) {
-            u8 *ps = g_pages[src >> PAGE_SHIFT], *pd = g_pages[dst >> PAGE_SHIFT];
+            u8 *ps = g_pages[PAGE_OF(src)], *pd = g_pages[PAGE_OF(dst)];
             u32 cs = 0x4000u - (src & PAGE_MASK), cd = 0x4000u - (dst & PAGE_MASK);
             u32 k = left < cs ? left : cs;
             if (cd < k) k = cd;
@@ -252,7 +252,7 @@ static void dma_run(int ch) {
         const u32 v = IO32(src);
         u32 left = n * 4;
         while (left) {
-            u8 *pd = g_pages[dst >> PAGE_SHIFT];
+            u8 *pd = g_pages[PAGE_OF(dst)];
             u32 k = 0x4000u - (dst & PAGE_MASK);
             if (left < k) k = left;
             if (pd) {

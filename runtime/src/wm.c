@@ -77,7 +77,7 @@ typedef struct {
     /* reliable ordered MP stream: our frames until acknowledged, theirs in order */
     u16 tx_seq, rx_seq;
     int ack_due;
-    OutFrame out[OUTWIN];
+    OutFrame *out; /* OUTWIN of them (41 KB), taken when the link comes up, kept */
     int nout;
     int srtt, rto; /* round trip and resend timeout, in frames */
 } Link;
@@ -295,8 +295,17 @@ static void child_event(u16 state, u16 reason) {
     memcpy(e->b + 0x10, links[0].mac, 6);
 }
 
-static void link_reset(Link *l, u32 node, const u8 *mac) {
+static void link_clear(Link *l) {
+    OutFrame *out = l->out;
     memset(l, 0, sizeof *l);
+    l->out = out;
+}
+static void links_clear(void) {
+    for (int i = 0; i < NLINK; i++) link_clear(&links[i]);
+}
+static void link_reset(Link *l, u32 node, const u8 *mac) {
+    link_clear(l);
+    if (!l->out && !(l->out = malloc(sizeof(OutFrame) * OUTWIN))) plat_fatal("no memory for a network link");
     l->used = 1;
     l->node = node;
     if (mac) memcpy(l->mac, mac, 6);
@@ -715,7 +724,7 @@ void wm_command(u32 blk) {
         for (int i = 1; i < NLINK; i++) drop_child(i, 0, 1);
         leaving_all = 0, ghosts = 0;
         if (role == 2 && links[0].used) send_leave(links[0].node, 0);
-        memset(links, 0, sizeof links);
+        links_clear();
         role = 0, mp_on = 0, npend = 0, prof_want_seen = 0;
         set32(S_MP_FLAG, 0);
         set_state(ST_IDLE);

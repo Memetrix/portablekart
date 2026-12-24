@@ -983,7 +983,7 @@ static void icount_frame(void) {
     if (f) {
         fprintf(f, "addr\town\tinclusive\n");
         for (u32 i = 0; i < n; i++)
-            fprintf(f, "%08X\t%.0f\t%.0f\n", ic_slot_addr(idx[i]), g_icnt[idx[i]] / frames, g_incl[idx[i]] / frames);
+            fprintf(f, "%08X\t%.5f\t%.0f\n", ic_slot_addr(idx[i]), g_icnt[idx[i]] / frames, g_incl[idx[i]] / frames);
         fclose(f);
     }
     snprintf(path, sizeof path, "%s/icexec.tsv", outdir);

@@ -73,7 +73,15 @@ static int logged[32];
 
 /* A synthetic 256 KB firmware: header with the MAC address and the user settings block (two copies,
  * with update counter and CRC), the same profile as boot.c puts in RAM. */
-static u8 firmware[256 << 10];
+static u8 firmware[0xA00]; /* its first 512 bytes and last 2 KB (the Wi-Fi settings, the user's); the rest reads as erased flash */
+static u8 *fw_at(u32 a) {
+    static u8 erased;
+    a &= (256u << 10) - 1;
+    if (a < 0x200) return firmware + a;
+    if (a >= 0x3F800) return firmware + 0x200 + (a - 0x3F800);
+    erased = 0xFF;
+    return &erased;
+}
 extern const u8 g_user_settings[0x70];
 
 static u16 crc16_buf(u16 crc, const u8 *p, u32 n) {
@@ -101,7 +109,7 @@ static void firmware_init(void) {
     memcpy(firmware + 0x36, mac, 6);
     firmware[0x1D] = 0xFF; /* console type: DS */
     for (int copy = 0; copy < 2; copy++) {
-        u8 *u = firmware + user + 0x100 * copy;
+        u8 *u = fw_at(user + 0x100u * (u32)copy);
         memset(u, 0, 0x100);
         memcpy(u, g_user_settings, 0x70);
         if (plat_user_profile) plat_user_profile(u); /* the console's own nickname and language */
@@ -113,7 +121,7 @@ static void firmware_init(void) {
 }
 
 /* the console's profile as the game reads it (nickname UTF-16 at +6, 10 characters) */
-const u8 *arm7_user_settings(void) { return firmware + 0x3FE00; }
+const u8 *arm7_user_settings(void) { return fw_at(0x3FE00); }
 
 /* SPI-style PXI packets (NVRAM, touch): 16-bit payloads, start bit 25, end bit 24, index 16-23 */
 #define SPI_START 0x2000000u
@@ -140,7 +148,7 @@ static void nvram_packet(void) {
     case 0x22: wr8(nv_bytes(0, 4), nv_sr); reply_tag(TAG_NVRAM, 0, 0); return; /* read status */
     case 0x25: { /* page write: address, size, source */
         u32 addr = nv_bytes(0, 3), size = nv_bytes(3, 2), src = nv_bytes(5, 4);
-        for (u32 i = 0; i < size; i++) firmware[(addr + i) & (sizeof firmware - 1)] = (u8)rd8(src + i);
+        for (u32 i = 0; i < size; i++) *fw_at(addr + i) = (u8)rd8(src + i);
         nv_sr &= ~2;
         plat_log("nvram: wrote %u bytes at %06X from %08X:", size, addr, src);
         for (int i = 0; i < nv_n; i++) plat_log(" %04X", nv_pkt[i]);
@@ -152,7 +160,7 @@ static void nvram_packet(void) {
         u32 addr = ((u32)(nv_pkt[0] & 0xFF) << 16) | nv_pkt[1];
         u32 size = ((u32)nv_pkt[2] << 16) | nv_pkt[3];
         u32 dst = ((u32)nv_pkt[4] << 16) | nv_pkt[5];
-        for (u32 i = 0; i < size; i++) wr8(dst + i, firmware[(addr + i) & (sizeof firmware - 1)]);
+        for (u32 i = 0; i < size; i++) wr8(dst + i, *fw_at(addr + i));
         reply_tag(TAG_NVRAM, 0, 0);
         break;
     }

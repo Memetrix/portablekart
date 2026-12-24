@@ -7,7 +7,7 @@ for d, _, fs in os.walk(K):
     for f in fs:
         p = os.path.join(d, f); items.append((os.path.relpath(p, K), p))
 R = {"rom.py": "tools/nds/rom.py", "recomp.py": "tools/recomp/recomp.py", "cpu.py": "tools/recomp/cpu.py", "hle.json": "tools/recomp/hle.json",
-     "race_only.txt": "tools/recomp/race_only.txt", "race_hot.ld": "tools/recomp/race_hot.ld", "seeds.csv": "tools/recomp/seeds.csv",
+     "race_only.txt": "tools/recomp/race_only.txt", "race_hot.ld": "tools/recomp/race_hot.ld", "seeds.csv": "tools/recomp/seeds.csv", "hot.txt": "tools/recomp/hot.txt",
      "sites.tsv": "tools/recomp/sites.tsv", "branches.tsv": "tools/recomp/branches.tsv"}
 items += [("recomp/" + k, P + "/" + v) for k, v in R.items()]
 items += [("pack/PARAM.SFO", S + "/PARAM.SFO"), ("pack/net.prx", S + "/net.prx"), ("pack/pk_nodes.txt", S + "/pk_nodes.txt"),
@@ -23,7 +23,7 @@ rt = ["rt/runtime/src/" + f[:-2] + ".o" for f in src] + ["rt/runtime/psp/" + f +
 for r in rt: assert os.path.exists(K + "/" + r), r
 libs = "-lpspgum -lpspgu -lpspaudio -lpspctrl -lpsputility -lpsppower -lpsprtc -lpspdisplay -lpspge -lpspdebug -lm -lpspsdk -lc -lpspuser -lpspkernel " \
        "-lgcc -lm --start-group -lpthreadglue -lpthread -lcglue -lc --end-group -lpsputility -lpsprtc -lpspnet_inet -lpspnet_resolver -lpspsdk -lpspmodinfo -lpspuser -lgcc"
-open(O + "/link-order.js", "w").write("const LINK_RUNTIME = " + json.dumps(rt) + ";\nconst LINK_LIBS = " + json.dumps(libs.split()) + ";\n")
+open(O + "/link-order.js", "w").write("const LINK_RUNTIME = " + json.dumps(rt) + ";\nconst LINK_IMPORTS = " + json.dumps(open(P + "/runtime/psp/imports.txt").read().split()) + ";\nconst LINK_LIBS = " + json.dumps(libs.split()) + ";\n")
 files = {}
 for n in ["kit/kit.tar.gz"] + [f"tools/{t}.wasm" for t in ("cc1", "as", "ld", "fixup", "strip")]:
     d = open(O + "/" + n, "rb").read(); files[n] = [len(d), hashlib.sha256(d).hexdigest()]

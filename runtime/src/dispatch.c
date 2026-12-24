@@ -68,6 +68,8 @@ static uintptr_t lookup_fn(u32 a) {
     return f;
 }
 
+int lookup_known(u32 a) { return lookup_fn(a) != 0; }
+
 const FuncEntry *lookup(u32 a) { return lookup_slow(a & ~1u); }
 
 /* a native function called with the context's registers; the context's callee-saved registers come
@@ -97,6 +99,7 @@ void call_indirect(Cpu *c, u32 addr) {
         cpu_fault(c, addr, "call to an address with no recompiled function");
     }
     if (f & 1) call_native(c, (NativeFn)(f & ~(uintptr_t)1));
+    else if (UNLIKELY(f == (uintptr_t)interp_arm || f == (uintptr_t)interp_thumb)) interp_run(c, addr, f == (uintptr_t)interp_thumb);
     else ((GuestFn)f)(c);
 }
 

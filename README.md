@@ -12,7 +12,7 @@ Choose your dump, wait a few minutes and save `PortableKart.zip`. The dump stays
 
 - An unmodified dump of the first USA release: game code `AMCE`, version 0, 32 MB, SHA-1 `691e00d9a5dd80b04f80cc7559503e8b06848785`. Other regions don't work.
 - A computer with a recent Chrome, Edge or Safari. Firefox works too but can take 20 minutes.
-- A PSP-2000, PSP-3000 or PSP Go with custom firmware, or PPSSPP. The PSP-1000 does not have enough memory.
+- A PSP with custom firmware, or PPSSPP. The PSP-1000 is supported as an experiment, see below.
 
 Unzip the file and copy its `PSP` folder to the root of the memory card.
 
@@ -27,6 +27,7 @@ Unzip the file and copy its `PSP` folder to the root of the memory card.
 ## Known issues
 
 - This exact build has been tested in PPSSPP, not on a real PSP yet. Earlier builds ran on a PSP Go.
+- The PSP-1000 has half the memory of the later models. The game fits into it, with plainer HUD lettering, but this has been tested only in PPSSPP set to PSP-1000.
 - On a PSP Go without a memory card, the game can stop for about 30 seconds while it reads from the internal storage. With the game on a memory card this did not happen.
 
 Report problems in [Issues](https://github.com/Memetrix/portablekart/issues) with your console or PPSSPP version and what happened. Please don't post, ask for or link to dumps or finished builds: a finished build contains the game.
@@ -35,7 +36,7 @@ Report problems in [Issues](https://github.com/Memetrix/portablekart/issues) wit
 
 1. It checks the dump's SHA-1.
 2. The recompiler (`tools/recomp`, Python) reads the program from the dump and writes C.
-3. GCC for the PSP, itself compiled to WebAssembly, compiles that C.
+3. GCC for the PSP, itself compiled to WebAssembly, compiles that C. Only the 1,800 functions that do nearly all the work are compiled. The other 8,200 stay in the dump and a small interpreter runs them.
 4. The result is linked with the port's own code from this repository and packed.
 5. The finished `EBOOT.PBP` must match the release's SHA-256, so every correct build is identical.
 

@@ -14,7 +14,7 @@ os.environ.update(RECOMP_NATIVE="1", RECOMP_INLINE_MAX="6")
 sys.path.insert(0, "/w/recomp")
 sys.argv = ["rom.py", "/w/dump.nds", "/w/x", "--code"]
 runpy.run_path("/w/recomp/rom.py", run_name="__main__")
-sys.argv = ["recomp.py", "/w/x/code", "/w/gen", "--seeds", "/w/recomp/seeds.csv"]
+sys.argv = ["recomp.py", "/w/x/code", "/w/gen", "--seeds", "/w/recomp/seeds.csv", "--hot", "/w/recomp/hot.txt"]
 runpy.run_path("/w/recomp/recomp.py", run_name="__main__")
 `);
     const out = {}, move = [];

@@ -32,11 +32,27 @@
 
 PSP_MODULE_INFO("MKDS", PSP_MODULE_USER, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
-PSP_MAIN_THREAD_STACK_SIZE_KB(1024);
+PSP_MAIN_THREAD_STACK_SIZE_KB(384);
 /* texture and display-list caches live on the heap; thread stacks come from what is left
- * (the EBOOT is ~24 MB of code and data: this needs MEMSIZE=1, i.e. a PSP-2000 or later) */
-#define PSP_HEAP_KB 12288
-PSP_HEAP_SIZE_KB(PSP_HEAP_KB);
+ * (with MEMSIZE=1 the later models give the program all of their 64 MB) */
+/* The heap takes all the memory the program leaves but 2 MB, for the threads' stacks and the system's
+ * modules (the network's). Decided by the C library at its first allocation, which comes before any code of
+ * ours. A PSP-1000 ends up with 7 MB of it (heap_kb), a later model with more than 30. */
+int sce_newlib_heap_kb_size = -1; /* (negative: all but the threshold; 0 would be no heap) */
+int sce_newlib_heap_threshold_kb_size = 2048;
+static u32 heap_kb;
+static void heap_size(void) {
+    u32 lo = 1024, hi = 64 * 1024; /* the largest block to be had */
+    while (hi - lo > 64) {
+        u32 mid = (lo + hi) / 2;
+        void *volatile p = malloc(mid << 10);
+        if (p) lo = mid;
+        else hi = mid;
+        free(p);
+    }
+    heap_kb = lo;
+    g_low_mem = lo < 14 * 1024;
+}
 
 static char game_dir[256] = "ms0:/PSP/GAME/MKDS";
 const char *plat_game_dir(void) { return game_dir; }
@@ -68,8 +84,8 @@ static volatile u32 wd_frames; /* frames shown (plat_frame), for the watchdog */
  * needs most), the rest is a ring of the latest LOG_TAIL bytes; the file gets the head, a note of what
  * fell out between, then the tail from its first whole line. (Trial 1's 40-minute session lost its
  * first 1.4 MB.) */
-#define LOG_HEAD (128 * 1024)
-#define LOG_TAIL (384 * 1024)
+#define LOG_HEAD (48 * 1024)
+#define LOG_TAIL (80 * 1024)
 static char log_hbuf[LOG_HEAD], log_ring[LOG_TAIL];
 static u32 log_head, log_written; /* free-running byte counts: added / already in the file */
 
@@ -85,23 +101,27 @@ static void log_file_write(const char *buf, int n) {
 
 /* everything not yet in the file, in one write (exit, HOME, fatal error) */
 static void log_flush(void) {
-    static char out[LOG_HEAD + LOG_TAIL + 128];
-    unsigned intr = sceKernelCpuSuspendIntr();
-    u32 h = log_head, t = log_written, n = 0;
-    for (; t < h && t < LOG_HEAD; t++) out[n++] = log_hbuf[t];
+    u32 h = log_head, t = log_written; /* (what comes while this writes waits for the next time) */
+    if (t < h && t < LOG_HEAD) {
+        u32 e = h < LOG_HEAD ? h : LOG_HEAD;
+        log_file_write(log_hbuf + t, (int)(e - t));
+        t = e;
+    }
     if (t < h) {
         u32 a = h - t > LOG_TAIL ? h - LOG_TAIL : t; /* the oldest byte the ring still has */
         if (a > t) { /* fell out: from the tail's first whole line on */
+            char note[128];
             while (a < h && log_ring[(a - LOG_HEAD) % LOG_TAIL] != '\n') a++;
             if (a < h) a++;
-            if (n && out[n - 1] != '\n') out[n++] = '\n'; /* (the head ended within a line) */
-            n += (u32)snprintf(out + n, 128, "(log: %u bytes between here and the next line did not fit in memory)\n", a - t);
+            log_file_write(note, snprintf(note, sizeof note, "\n(log: %u bytes between here and the next line did not fit in memory)\n", a - t));
         }
-        for (; a < h; a++) out[n++] = log_ring[(a - LOG_HEAD) % LOG_TAIL];
+        while (a < h) {
+            u32 o = (a - LOG_HEAD) % LOG_TAIL, n = h - a < LOG_TAIL - o ? h - a : LOG_TAIL - o;
+            log_file_write(log_ring + o, (int)n);
+            a += n;
+        }
     }
     log_written = h;
-    sceKernelCpuResumeIntr(intr);
-    if (n) log_file_write(out, (int)n);
 }
 void plat_log_flush(void) { log_flush(); } /* (audio.c: the ME probe writes its line before a step that may hang) */
 
@@ -393,6 +413,7 @@ static int rom_pread(u32 off, void *dst, u32 len) {
 #define RC_BLK 0x10000u
 #define RC_READ (4 * RC_BLK)
 #define RC_MAX 48 /* 3 MB */
+#define RC_LIMIT (g_low_mem ? 8 : RC_MAX)
 typedef struct {
     u32 blk, len, used;
     u8 *data;
@@ -403,7 +424,7 @@ static u8 *rom_win;
 
 static RomBlock *rc_slot(void) { /* a free slot (allocated on first use), or the least recently used */
     RomBlock *v = 0;
-    for (int i = 0; i < RC_MAX; i++) {
+    for (int i = 0; i < RC_LIMIT; i++) {
         if (!rc[i].data) {
             rc[i].data = memalign(64, RC_BLK);
             if (rc[i].data) return &rc[i];
@@ -473,7 +494,8 @@ static int auto_n = -1;
 
 extern u8 g_save[256 << 10];
 extern int g_save_dirty;
-static u8 save_snap[256 << 10] __attribute__((aligned(64)));
+#define SNAP_BYTES (256 << 10)
+static u8 *save_snap;
 static SceUID save_sema = -1;
 static volatile int save_busy;
 static int save_quiet = -1; /* frames since the game's last change; -1: nothing waiting */
@@ -510,7 +532,7 @@ void plat_save_load(u8 *buf, u32 size) {
     if (fd < 0) return;
     SceOff len = sceIoLseek(fd, 0, PSP_SEEK_END);
     sceIoLseek(fd, 0, PSP_SEEK_SET);
-    int n = name[8] && len != (SceOff)sizeof save_snap ? -1 : sceIoRead(fd, buf, size);
+    int n = name[8] && len != (SceOff)SNAP_BYTES ? -1 : sceIoRead(fd, buf, size);
     sceIoClose(fd);
     save_had_file = n > 0;
     plat_log("save: %s loaded (%d bytes)\n", name, n);
@@ -522,9 +544,9 @@ static void save_file_write(const char *why) {
     snprintf(tmp, sizeof tmp, "%s/mkds.sav.new", game_dir);
     u64 t0 = sceKernelGetSystemTimeWide();
     SceUID fd = sceIoOpen(tmp, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-    int n = fd >= 0 ? sceIoWrite(fd, save_snap, sizeof save_snap) : -1;
+    int n = fd >= 0 ? sceIoWrite(fd, save_snap, SNAP_BYTES) : -1;
     if (fd >= 0) sceIoClose(fd);
-    int ok = n == (int)sizeof save_snap;
+    int ok = n == (int)SNAP_BYTES;
     if (ok) { /* the new file replaces the old one whole; written in place if renaming fails */
         char keep[300];
         if (save_keep_bad) { /* the boot file the game could not read: kept once as mkds.sav.bad */
@@ -548,7 +570,7 @@ static void save_file_write(const char *why) {
         sceIoRemove(path);
         if (sceIoRename(tmp, path) < 0) {
             fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-            ok = fd >= 0 && sceIoWrite(fd, save_snap, sizeof save_snap) == (int)sizeof save_snap;
+            ok = fd >= 0 && sceIoWrite(fd, save_snap, SNAP_BYTES) == (int)SNAP_BYTES;
             if (fd >= 0) sceIoClose(fd);
             sceIoRemove(tmp);
         }
@@ -593,7 +615,7 @@ static void save_frame(void) {
     if (save_quiet < 0 || ++save_quiet < 60 + save_delay || ui_race_live() || save_busy || save_sema < 0) return;
     if (!save_delay) save_retries = 0; /* a new change: its own three tries */
     save_delay = 0;
-    memcpy(save_snap, g_save, sizeof save_snap);
+    if (save_snap != g_save) memcpy(save_snap, g_save, SNAP_BYTES);
     save_quiet = -1;
     save_busy = 1;
     sceKernelSignalSema(save_sema, 1);
@@ -603,7 +625,7 @@ static void save_frame(void) {
 static void save_at_exit(void) {
     if (!save_on || (save_quiet < 0 && !g_save_dirty)) return;
     for (int i = 0; i < 100 && save_busy; i++) sceKernelDelayThread(50 * 1000);
-    memcpy(save_snap, g_save, sizeof save_snap);
+    if (save_snap != g_save) memcpy(save_snap, g_save, SNAP_BYTES);
     save_quiet = -1, g_save_dirty = 0;
     save_file_write("at exit");
 }
@@ -774,7 +796,7 @@ PlatCo *plat_co_create(void (*fn)(void *), void *arg) {
     co->sema = sceKernelCreateSema("co", 0, 0, 1, 0);
     co->fn = fn;
     co->arg = arg;
-    SceUID th = sceKernelCreateThread("guest", co_thread, 0x20, 256 * 1024, PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU, 0);
+    SceUID th = sceKernelCreateThread("guest", co_thread, 0x20, g_low_mem ? 96 * 1024 : 256 * 1024, PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU, 0);
     if (th < 0) {
         plat_log("sceKernelCreateThread: %08X\n", th);
         plat_fatal("cannot create a guest thread");
@@ -798,7 +820,9 @@ void plat_co_switch(PlatCo *from, PlatCo *to) {
 /* --- display ------------------------------------------------------------------------------------ */
 
 #define BUF_W 512
-static unsigned int __attribute__((aligned(64))) gelist[2][256 * 1024]; /* 1 MB each: CPU-path vertices live in the list */
+static unsigned int *gelist[2]; /* CPU-path vertices live in the list */
+#define GELIST_BYTES (g_low_mem ? 256 << 10 : 1 << 20)
+static int list_peak;
 static int gelist_i;
 /* three frame buffers (VRAM 0, 0x44000, 0xCC000; the depth buffer at 0x88000): the one shown, the one
  * the GE draws, and a third so a finished picture can be queued for the next VBlank while the GE starts
@@ -954,7 +978,7 @@ static void trail_note(void) {
 
 /* the heap's high-water mark (mallinfo every 30 frames) and what holds it: the converted textures (RAM
  * copies, CLUTs), the display-list cache, the image's block cache; printed at each scene change, when a
- * run ends and at HOME exit (the smoke compares them across builds; the heap is PSP_HEAP_SIZE_KB) */
+ * run ends and at HOME exit (the smoke compares them across builds; the heap is heap_kb) */
 static u32 heap_peak, heap_peak_frame, heap_last;
 static int heap_peak_scene = -1;
 static char heap_peak_parts[96];
@@ -987,7 +1011,13 @@ static void heap_note(void) {
 }
 static void heap_report(void) {
     plat_log("heap peak %u KB used (frame %u, scene %d; %s) of a %u KB heap, %u KB at the end\n", heap_peak >> 10, heap_peak_frame,
-             heap_peak_scene, heap_peak_parts, PSP_HEAP_KB, heap_last >> 10);
+             heap_peak_scene, heap_peak_parts, heap_kb, heap_last >> 10);
+    extern int g_gx_peak[5];
+    big_report();
+    extern u32 g_obj_peak;
+    plat_log("sprite textures: %u KB a frame at most\n", g_obj_peak >> 10);
+    plat_log("peaks: GE list %d KB of %d; a frame's polygons %d, CPU vertices %d, batches %d, lit vertices %d, indices %d; %u KB free outside the heap\n",
+             list_peak >> 10, GELIST_BYTES >> 10, g_gx_peak[0], g_gx_peak[1], g_gx_peak[2], g_gx_peak[3], g_gx_peak[4], (u32)sceKernelTotalFreeMemSize() >> 10);
 }
 
 /* The game folder is listed once at boot: a switch file that is not there costs no file access (on the
@@ -1492,11 +1522,10 @@ void plat_frame(void) {
         master_bright(p, 0x000);
     }
     sceGuScissor(0, 0, 480, 272);
-    static int list_peak;
     int used = sceGuCheckList();
     if (used > list_peak) {
         list_peak = used;
-        if (used > (int)sizeof gelist[0] * 3 / 4) plat_log("GE list: %d bytes used of %d\n", used, (int)sizeof gelist[0]);
+        if (used > GELIST_BYTES * 3 / 4) plat_log("GE list: %d bytes used of %d\n", used, GELIST_BYTES);
     }
     sceGuFinish();
     static PspGeContext ge_ctx;
@@ -1883,6 +1912,7 @@ int main(int argc, char **argv) {
     scePowerSetClockFrequency(333, 333, 166);
     BOOT_MARK("clock");
     eftest("3 clock set to 333/166");
+    heap_size();
     pspSdkDisableFPUExceptions();
     if (argc > 0 && argv[0]) {
         const char *slash = strrchr(argv[0], '/');
@@ -1940,6 +1970,13 @@ int main(int argc, char **argv) {
         gx_vfpu_selftest();
     }
     BOOT_MARK("selftest");
+    {
+        extern void obj_ge_alloc(void), bg_ge_alloc(void), radar_alloc(void), hud_up_alloc(void);
+        for (int i = 0; i < 2; i++) gelist[i] = big_alloc((u32)GELIST_BYTES);
+        save_snap = g_low_mem ? g_save : big_alloc(SNAP_BYTES); /* (written after a second without changes: the copy only guards that) */
+        obj_ge_alloc(), bg_ge_alloc(), radar_alloc(), hud_up_alloc();
+        plat_log("memory: heap %u KB, %u KB outside it%s\n", heap_kb, (u32)sceKernelTotalFreeMemSize() >> 10, g_low_mem ? " (low memory)" : "");
+    }
     boot_spin_on = 0; /* the GE takes the screen over */
     while (boot_spin_running) sceKernelDelayThread(10 * 1000);
     ge_init();

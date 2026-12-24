@@ -27,7 +27,7 @@ typedef struct {
     u8 empty[1024];   /* tile without an opaque texel (valid when done) */
     int g0, g1;       /* 64-tile row groups converted and not yet written back */
 } Atlas;
-static u8 __attribute__((aligned(64))) atlas_mem[2][ATLASES][ATLAS_BYTES];
+static u8 (*atlas_mem)[ATLASES][ATLAS_BYTES]; /* two */
 static Atlas atlas[2][ATLASES];
 static int natlas[2];
 
@@ -56,7 +56,8 @@ typedef struct {
     s16 u, v;
     float x, y, z;
 } SV;
-static SV __attribute__((aligned(64))) verts[VERTS];
+static SV *verts;
+void bg_ge_alloc(void) { atlas_mem = big_alloc(2 * ATLASES * ATLAS_BYTES), verts = big_alloc(VERTS * sizeof *verts); }
 static int nverts_used;
 
 static u32 c8888(u16 c, u32 a) {

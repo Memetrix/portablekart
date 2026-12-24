@@ -11,8 +11,9 @@
 #include "obj_ge.h"
 #include "gecheck.h"
 
-#define ARENA (512 * 1024)
-static u8 __attribute__((aligned(64))) arena[2][ARENA];
+#define ARENA (g_low_mem ? 128u * 1024 : 512u * 1024)
+static u8 *arena[2];
+u32 g_obj_peak; /* the most of it a frame asked for */
 static u32 __attribute__((aligned(64))) clut[2][256];
 
 static const u8 obj_w[4][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}, {8, 8, 8, 8}};
@@ -28,7 +29,11 @@ static struct {
  * the sprite's layout and a hash of its tile data, so only new or changed sprites are decoded. */
 #define CACHE_SLOTS 96
 #define SLOT_BYTES 4096 /* a 64x64 sprite at 8 bits */
-static u8 __attribute__((aligned(64))) cache_mem[CACHE_SLOTS][SLOT_BYTES];
+static u8 (*cache_mem)[SLOT_BYTES];
+void obj_ge_alloc(void) {
+    cache_mem = big_alloc(CACHE_SLOTS * SLOT_BYTES);
+    for (int i = 0; i < 2; i++) arena[i] = big_alloc(ARENA);
+}
 static struct {
     u32 key, hash, used; /* used: frame stamp; 0 = free */
 } cache[CACHE_SLOTS];
@@ -252,6 +257,7 @@ int obj_ge_draw_prio(int sub, int prio, float ox, float oy, float sx, float sy) 
         int direct = mode == 3 || (bpp8 && ext);
         int bw = w < 16 ? 16 : w; /* GE buffer width: 16 bytes at least */
         u32 bytes = (u32)bw * h * (direct ? 2 : 1);
+        if (eng[sub].used + bytes > g_obj_peak) g_obj_peak = eng[sub].used + bytes;
         if (eng[sub].used + bytes > ARENA) break;
         if (!state) {
             cur_mode = cur_filter = cur_blend = -1, cur_tex = 0;

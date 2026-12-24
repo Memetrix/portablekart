@@ -7,7 +7,7 @@
 
 /* host pointer to a word-aligned guest vector of `bytes` inside one mapped page, else 0 */
 static inline __attribute__((always_inline)) u32 *hle_vec(u32 a, u32 bytes) {
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     u32 o = a & PAGE_MASK;
     if (LIKELY(p != 0 && !(a & 3) && o + bytes <= 0x4000u)) return (u32 *)(p + o);
     return 0;

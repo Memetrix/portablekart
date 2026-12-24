@@ -230,32 +230,32 @@ void site_umiss(u32 site, u32 a) { /* a hot site the PSP reaches unchecked (RT_T
 }
 #endif
 u32 mem_rd32(u32 a) {
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) return *(u32 *)(p + (a & (PAGE_MASK & ~3u)));
     return io_rd32(a & ~3u);
 }
 u32 mem_rd16(u32 a) {
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) return *(u16 *)(p + (a & (PAGE_MASK & ~1u)));
     return io_rd16(a & ~1u);
 }
 u32 mem_rd8(u32 a) {
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) return p[a & PAGE_MASK];
     return io_rd8(a);
 }
 void mem_wr32(u32 a, u32 v) {
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) *(u32 *)(p + (a & (PAGE_MASK & ~3u))) = v;
     else io_wr32(a & ~3u, v);
 }
 void mem_wr16(u32 a, u32 v) {
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) *(u16 *)(p + (a & (PAGE_MASK & ~1u))) = (u16)v;
     else io_wr16(a & ~1u, v);
 }
 void mem_wr8(u32 a, u32 v) {
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) p[a & PAGE_MASK] = (u8)v;
     else io_wr8(a, v);
 }

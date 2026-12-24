@@ -33,7 +33,20 @@ typedef struct Cpu {
 
 #define PAGE_SHIFT 14
 #define PAGE_MASK 0x3FFFu
-extern u8 *g_pages[1u << (32 - PAGE_SHIFT)];
+/* the table covers the first 256 MB, where all of the DS's memory lies, and one empty page for every
+ * address above (the game follows garbage pointers now and then; they must read as unmapped) */
+#define NPAGES (1u << (28 - PAGE_SHIFT))
+static inline __attribute__((always_inline)) u32 page_of(u32 a) {
+    u32 p = a >> PAGE_SHIFT;
+#ifdef __psp__
+    __asm__("min %0, %1, %2" : "=r"(p) : "r"(p), "r"(NPAGES)); /* (GCC makes a compare and a move of it) */
+#else
+    if (p > NPAGES) p = NPAGES;
+#endif
+    return p;
+}
+#define PAGE_OF(a) page_of(a)
+extern u8 *g_pages[NPAGES + 1];
 
 u32 io_rd32(u32 a);
 u32 io_rd16(u32 a);
@@ -206,7 +219,7 @@ static inline __attribute__((always_inline)) u32 rd32(u32 a) {
         if (io_inline_rd(a & ~3u, 4, &v)) return v;
         return IO_RD32(a & ~3u);
     }
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) return *(u32 *)(p + (a & (PAGE_MASK & ~3u)));
     return IO_RD32(a & ~3u);
 }
@@ -218,7 +231,7 @@ static inline __attribute__((always_inline)) u32 rd16(u32 a) {
         if (io_inline_rd(a & ~1u, 2, &v)) return v;
         return IO_RD16(a & ~1u);
     }
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) return *(u16 *)(p + (a & (PAGE_MASK & ~1u)));
     return IO_RD16(a & ~1u);
 }
@@ -226,7 +239,7 @@ static inline __attribute__((always_inline)) u32 rd8(u32 a) {
     MEMSIM(a);
     if (KNOWN(a, 0x02)) return *(const u8 *)KNOWN_RAM(a);
     if (KNOWN(a, 0x04)) return IO_RD8(a);
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) return p[a & PAGE_MASK];
     return IO_RD8(a);
 }
@@ -240,7 +253,7 @@ static inline __attribute__((always_inline)) void wr32(u32 a, u32 v) {
         if (!io_inline_wr(a & ~3u, v, 4)) IO_WR32(a & ~3u, v);
         return;
     }
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) *(u32 *)(p + (a & (PAGE_MASK & ~3u))) = v;
     else IO_WR32(a & ~3u, v);
 }
@@ -254,7 +267,7 @@ static inline __attribute__((always_inline)) void wr16(u32 a, u32 v) {
         if (!io_inline_wr(a & ~1u, v & 0xFFFF, 2)) IO_WR16(a & ~1u, v);
         return;
     }
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) *(u16 *)(p + (a & (PAGE_MASK & ~1u))) = (u16)v;
     else IO_WR16(a & ~1u, v);
 }
@@ -268,7 +281,7 @@ static inline __attribute__((always_inline)) void wr8(u32 a, u32 v) {
         IO_WR8(a, v);
         return;
     }
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) p[a & PAGE_MASK] = (u8)v;
     else IO_WR8(a, v);
 }
@@ -285,7 +298,7 @@ static inline __attribute__((always_inline)) u8 *stack_base(u32 sp) {
 #endif
     if (LIKELY((sp >> 23) == 4)) return (u8 *)RAM_BIAS; /* DTCM and main RAM share the window */
     /* the boot code's first calls run on the BIOS stack (shared WRAM): its page, as mapped */
-    u8 *p = g_pages[sp >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(sp)];
     return p ? p - (sp & ~PAGE_MASK) : (u8 *)RAM_BIAS;
 }
 /* the runtime moved sp (boot, thread switch, interrupt entry, mode switch): refresh the stack base */
@@ -312,7 +325,7 @@ static inline __attribute__((always_inline)) u32 *blk(u32 a, u32 len) {
 #ifdef RT_MEMSIM
     for (u32 o = 0; o < len; o += 4) memsim(a + o);
 #endif
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     u32 o = a & (PAGE_MASK & ~3u);
     if (LIKELY(p != 0 && o + len <= 0x4000u)) return (u32 *)(p + o);
     return 0;

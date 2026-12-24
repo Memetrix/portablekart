@@ -253,7 +253,7 @@ static int alloc_voice(int prio) {
  * effects, a course loading) never makes one output block late. When the pool is full, the samples no
  * voice plays are dropped and the rest moved down (voices follow); entries go when their data is
  * invalidated. */
-#define POOL (1 << 20)
+#define POOL (g_low_mem ? 384 << 10 : 1 << 20) /* samples */
 #define NWAVE 512
 #define WAVE_FILL 1024 /* a 32 ms block holds at most 7 sound ticks: at most 7168 samples decoded in one (was 28672 at 4096) */
 static s16 *pool; /* allocated at the first note: a build with sound off keeps the 2 MB */

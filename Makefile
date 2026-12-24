@@ -25,9 +25,12 @@ HOST_CFLAGS ?= -O1 -g -DRT_TRACE -fno-strict-aliasing -fwrapv -Iruntime/include 
 # callers (RECOMP_NATIVE=0 / RECOMP_INLINE_MAX=24 give the earlier legacy form)
 RECOMP_NATIVE ?= 1
 RECOMP_INLINE_MAX ?= 6
+# the functions to compile; the others are interpreted (runtime/src/interp.c). HOT= compiles all of them:
+# 9 MB of code instead of 3 (needs a PSP-2000), or a host build to count instructions (make hosticount)
+HOT ?= tools/recomp/hot.txt
 gen:
 	RECOMP_NATIVE=$(filter-out 0,$(RECOMP_NATIVE)) RECOMP_INLINE_MAX=$(RECOMP_INLINE_MAX) \
-	    $(PY) tools/recomp/recomp.py extracted/code $(GEN) $(if $(wildcard $(SEEDS)),--seeds $(SEEDS))
+	    $(PY) tools/recomp/recomp.py extracted/code $(GEN) $(if $(wildcard $(SEEDS)),--seeds $(SEEDS)) $(if $(HOT),--hot $(HOT))
 
 HOST_DIR ?= build/host
 HOST_OBJ = $(patsubst %.c,$(HOST_DIR)/%.o,$(GEN_C) $(RT_C) $(HOST_C))
@@ -94,6 +97,11 @@ PSP_DIR ?= build/psp
 PSP_LIBS := -lpspgum -lpspgu -lpspaudio -lpspctrl -lpsputility -lpsppower -lpsprtc -lpspdisplay -lpspge -lpspdebug -lm -lpspsdk -lc \
             -lpspuser -lpspkernel
 
+# every system function the program imports, asked for up front: the linker then takes each library's stubs
+# in one piece. Taken in two passes they end up in two places, and the import table can only describe the
+# first (psp-fixup-imports' "stubs out of order"): calls through the others reach the wrong function.
+PSP_IMPORTS = $(addprefix -Wl$(comma)-u$(comma),$(shell cat runtime/psp/imports.txt))
+
 # GEN_OPT: optimisation of the generated game code (the instruction cache is 16 KB: -Os is smaller)
 GEN_OPT ?= -O2
 $(PSP_DIR)/$(GEN)/%.o: $(GEN)/%.c runtime/include/cpu.h runtime/include/recomp.h runtime/include/rt.h runtime/include/hle_fx.h
@@ -117,9 +125,9 @@ $(PSP_DIR)/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(PSP_CC) -march=allegrex -I$(PSPSDK)/include -c $< -o $@
 
-$(PSP_DIR)/mkds.elf: $(PSP_OBJ)
-	$(PSP_CC) -G0 -fno-lto -L$(PSPSDK)/lib -Wl,-zmax-page-size=128 -Wl,-Map,$(PSP_DIR)/mkds.map $^ $(PSP_LIBS) -o $@
-	$(PSPBIN)/psp-fixup-imports $@
+$(PSP_DIR)/mkds.elf: $(PSP_OBJ) runtime/psp/imports.txt
+	$(PSP_CC) -G0 -fno-lto $(PSP_IMPORTS) -L$(PSPSDK)/lib -Wl,-zmax-page-size=128 -Wl,-Map,$(PSP_DIR)/mkds.map $(PSP_OBJ) $(PSP_LIBS) -o $@
+	@$(PSPBIN)/psp-fixup-imports $@ > $@.fix 2>&1; cat $@.fix; if [ -s $@.fix ]; then echo "imports out of order: add the missing ones to runtime/psp/imports.txt"; rm -f $@; exit 1; fi
 
 PSP_TITLE ?= PortableKart
 $(PSP_DIR)/PARAM.SFO:
