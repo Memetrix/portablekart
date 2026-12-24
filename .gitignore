@@ -1,0 +1,19 @@
+# The player's game and everything made from it. Never commit.
+rom/
+extracted/
+build/
+*.nds
+*.sav
+*.ds?
+EBOOT.PBP
+out-*.zip
+# local
+shots/
+pk_id.bin
+.venv/
+__pycache__/
+.DS_Store
+runtime/psp/*/*.o
+runtime/psp/*/*.elf
+runtime/psp/*/*.prx
+runtime/psp/*/exports.c

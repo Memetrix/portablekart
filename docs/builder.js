@@ -1,0 +1,181 @@
+// Coordinates the build: this page's workers turn the player's own dump into the finished game folder.
+// Nothing is uploaded. Steps: check the dump, translate its program to C (Python), compile (GCC), link, pack.
+/* global PK */
+class Builder {
+  constructor(onProgress) {
+    this.onProgress = onProgress;
+    this.workers = new Set();
+    this.stopped = false;
+  }
+
+  stop() {
+    this.stopped = true;
+    for (const w of this.workers) w.terminate();
+    this.workers.clear();
+    if (this.abort) this.abort(new DOMException('Cancelled', 'AbortError'));
+  }
+
+  // One job in a worker of its own. The compiler keeps its memory until its worker ends, so each file gets a new one.
+  job(script, message, transfer, onNote) {
+    return new Promise((resolve, reject) => {
+      if (this.stopped) return reject(new DOMException('Cancelled', 'AbortError'));
+      const w = new Worker(script, { type: script === 'translate-worker.js' ? 'module' : 'classic' });
+      this.workers.add(w);
+      const done = (f, v) => { w.terminate(); this.workers.delete(w); f(v); };
+      w.onmessage = ({ data }) => {
+        if (data.note) { if (onNote) onNote(data.note); return; }
+        if (data.error) done(reject, new Error(data.error));
+        else done(resolve, data.result);
+      };
+      w.onerror = e => { e.preventDefault(); done(reject, new Error(e.message || 'A build step stopped.')); };
+      w.postMessage(message, transfer || []);
+    });
+  }
+
+  async load(name, onBytes) {
+    const [size, sha] = PK.files[name];
+    const r = await fetch(name + '?h=' + sha.slice(0, 12));
+    if (!r.ok) throw new Error('Could not download ' + name + ' (' + r.status + '). Check your connection and try again.');
+    const out = new Uint8Array(size);
+    const reader = r.body.getReader();
+    let n = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (n + value.length > size) throw new Error(name + ' is not the expected file. Reload the page.');
+      out.set(value, n);
+      n += value.length;
+      onBytes(value.length);
+    }
+    if (n !== size || await hex('SHA-256', out) !== sha) throw new Error(name + ' did not download correctly. Reload the page.');
+    return out;
+  }
+
+  async run(rom) {
+    const cancelled = new Promise((_, reject) => { this.abort = reject; });
+    cancelled.catch(() => {});
+    return Promise.race([this.build(rom), cancelled]);
+  }
+
+  async build(rom) {
+    const say = this.onProgress;
+    // 1. the tools
+    const names = Object.keys(PK.files).filter(n => !n.startsWith('pyodide/'));
+    const total = names.reduce((s, n) => s + PK.files[n][0], 0);
+    let got = 0;
+    say(0, 'Downloading the build tools…');
+    const parts = await Promise.all(names.map(n => this.load(n, k => { got += k; say(8 * got / total, 'Downloading the build tools…'); })));
+    const file = Object.fromEntries(names.map((n, i) => [n, parts[i]]));
+    const kit = untar(await gunzip(file['kit/kit.tar.gz']));
+    const wasm = {};
+    for (const t of ['cc1', 'as', 'ld', 'fixup', 'strip']) wasm[t] = await WebAssembly.compile(file['tools/' + t + '.wasm']);
+
+    // 2. the dump's program, translated to C
+    say(8, 'Reading the game’s program from your dump…');
+    const py = Object.fromEntries(Object.entries(kit).filter(([k]) => k.startsWith('recomp/')));
+    let step = 0;
+    const gen = await this.job('translate-worker.js', { rom, py }, [], () => {
+      step++;
+      say(8 + 27 * (1 - Math.exp(-step / 8)), 'Translating the game’s program…');
+    });
+
+    // 3. compile
+    const units = Object.keys(gen).filter(n => n.endsWith('.c'));
+    const weight = n => gen[n].length;
+    const queue = units.slice().sort((a, b) => weight(b) - weight(a));
+    const all = units.reduce((s, n) => s + weight(n), 0);
+    const cores = navigator.hardwareConcurrency || 4;
+    const memory = navigator.deviceMemory || 8;
+    const lanes = Math.max(1, Math.min(memory <= 4 ? 2 : 6, cores - 1, queue.length));
+    const headers = Object.fromEntries(Object.entries(kit).filter(([k]) => /^(gi|si|gen_h)\//.test(k)));
+    headers['gen/funcs.h'] = gen['funcs.h'];
+    const objects = {};
+    let built = 0;
+    const label = () => 'Compiling for the PSP, ' + Object.keys(objects).length + ' of ' + units.length + '…';
+    say(35, label());
+    const lane = async () => {
+      while (queue.length) {
+        const n = queue.shift();
+        const input = { name: n, source: gen[n], headers, cc1: wasm.cc1, as: wasm.as };
+        try {
+          objects[n] = await this.job('compile-worker.js', input);
+        } catch (e) {
+          if (this.stopped) throw e;
+          objects[n] = await this.job('compile-worker.js', input); // (a worker short of memory: once more)
+        }
+        built += weight(n);
+        say(35 + 57 * built / all, label());
+      }
+    };
+    await Promise.all(Array.from({ length: lanes }, lane));
+
+    // 4. link and pack
+    say(93, 'Linking…');
+    const elf = await this.job('link-worker.js', {
+      objects, ld: wasm.ld, fixup: wasm.fixup, strip: wasm.strip,
+      files: Object.fromEntries(Object.entries(kit).filter(([k]) => /^(rt|lib|crt)\//.test(k)))
+    });
+    say(97, 'Packing…');
+    const eboot = packPbp([kit['pack/PARAM.SFO'], kit['pack/ICON0.PNG'], null, null, kit['pack/PIC1.PNG'], null, elf, null]);
+    const sha = await hex('SHA-256', eboot);
+    if (sha !== PK.eboot) throw new Error('The finished program does not match the release (' + sha.slice(0, 12) + '). Reload the page and try again.');
+    const dir = 'PSP/GAME/PORTABLEKART/';
+    return zip([
+      [dir + 'EBOOT.PBP', eboot], [dir + 'net.prx', kit['pack/net.prx']], [dir + 'pk_nodes.txt', kit['pack/pk_nodes.txt']],
+      [dir + 'mkds.nds', rom]
+    ]);
+  }
+}
+
+async function hex(algorithm, bytes) {
+  const d = new Uint8Array(await crypto.subtle.digest(algorithm, bytes));
+  return Array.from(d, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function gunzip(bytes) {
+  // (a server may already have undone the .gz)
+  if (bytes[0] !== 0x1F || bytes[1] !== 0x8B) return bytes;
+  const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+
+function untar(b) {
+  const out = {}, text = (o, n) => new TextDecoder().decode(b.subarray(o, o + n)).replace(/\0.*$/s, '');
+  for (let p = 0; p + 512 <= b.length && b[p];) {
+    const size = parseInt(text(p + 124, 12), 8) || 0;
+    if (b[p + 156] === 0x30 || b[p + 156] === 0) out[text(p, 100)] = b.slice(p + 512, p + 512 + size);
+    p += 512 + Math.ceil(size / 512) * 512;
+  }
+  return out;
+}
+
+function packPbp(parts) {
+  const size = 40 + parts.reduce((s, p) => s + (p ? p.length : 0), 0);
+  const out = new Uint8Array(size), v = new DataView(out.buffer);
+  out.set([0, 0x50, 0x42, 0x50]);
+  v.setUint32(4, 0x10000, true);
+  let o = 40;
+  parts.forEach((p, i) => { v.setUint32(8 + 4 * i, o, true); if (p) { out.set(p, o); o += p.length; } });
+  return out;
+}
+
+const CRC = (() => { const t = new Uint32Array(256); for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ c >>> 1 : c >>> 1; t[i] = c; } return t; })();
+function crc32(b) { let c = ~0; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ c >>> 8; return ~c >>> 0; }
+
+// An uncompressed ZIP.
+function zip(entries) {
+  const out = [], central = [];
+  let at = 0;
+  for (const [name, data] of entries) {
+    const n = new TextEncoder().encode(name), h = new DataView(new ArrayBuffer(30)), c = new DataView(new ArrayBuffer(46)), crc = crc32(data);
+    h.setUint32(0, 0x04034B50, true); h.setUint16(4, 20, true); h.setUint16(12, 0x5C21, true);
+    h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, n.length, true);
+    c.setUint32(0, 0x02014B50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(14, 0x5C21, true);
+    c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, n.length, true); c.setUint32(42, at, true);
+    out.push(h.buffer, n, data); central.push(c.buffer, n);
+    at += 30 + n.length + data.length;
+  }
+  const size = central.reduce((s, x) => s + x.byteLength, 0), e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054B50, true); e.setUint16(8, entries.length, true); e.setUint16(10, entries.length, true); e.setUint32(12, size, true); e.setUint32(16, at, true);
+  return new Blob([...out, ...central, e.buffer], { type: 'application/zip' });
+}

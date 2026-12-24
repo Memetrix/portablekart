@@ -1,0 +1,19 @@
+[Unit]
+Description=PortableKart lobby node (multiplayer for the Mario Kart DS PSP port)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pknode
+WorkingDirectory=/var/lib/pknode
+ExecStart=/usr/bin/python3 /opt/pknode/pknode.py --port 31415 --db /var/lib/pknode/pknode.sqlite
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/pknode
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

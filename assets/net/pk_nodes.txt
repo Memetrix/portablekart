@@ -1,0 +1,5 @@
+# PortableKart: the lobby nodes this copy of the game tries for QUICK RACE and FRIENDS' ROOM, in order.
+# One "host" or "host:port" a line (port 31415 when left out). Replace this file to point the game
+# at other nodes, and hand it around: the game reads it from the folder next to EBOOT.PBP.
+# Running a node: server/README.md and server/AGENTS.md; known nodes: docs/net/NODES.md.
+176.12.78.36:31415
