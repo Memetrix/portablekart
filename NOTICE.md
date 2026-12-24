@@ -19,3 +19,5 @@ The programs were compiled to WebAssembly with Emscripten 4.0.20 by `tools/web/t
 The menus use the Nunito typeface, SIL Open Font License 1.1, `licenses/Nunito-OFL.txt`.
 
 Hardware behaviour was checked against GBATEK and, for some sound and geometry details, against how melonDS behaves.
+
+The page's pictures were made for this project (generated, then edited); none come from the game.

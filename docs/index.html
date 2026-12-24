@@ -2,69 +2,97 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Build PortableKart for your PSP</title>
 <meta name="description" content="Builds PortableKart, a native PSP port, in your browser from your own cartridge dump. Nothing is uploaded.">
 <meta name="referrer" content="no-referrer">
-<link rel="icon" href="icon.png">
-<style>
-:root { color-scheme: light; --ink: #17181c; --soft: #5b5f69; --line: #d5d6d2; --blue: #1748d1; --tile: #ecece8; font-family: ui-rounded, "SF Pro Rounded", Nunito, system-ui, "Segoe UI", sans-serif; }
-* { box-sizing: border-box; }
-body { margin: 0; color: var(--ink); background: #f7f7f4; line-height: 1.5; }
-header { height: 210px; overflow: hidden; display: grid; place-items: center; background: conic-gradient(var(--tile) 25%, #f7f7f4 0 50%, var(--tile) 0 75%, #f7f7f4 0) 50% 0 / 84px 84px; border-bottom: 1px solid var(--line); }
-header img { width: 288px; image-rendering: auto; display: block; border-radius: 6px; }
-main { max-width: 640px; margin: 0 auto; padding: 36px 20px 72px; }
-h1 { font-size: clamp(27px, 6vw, 38px); line-height: 1.12; letter-spacing: -.02em; margin: 0 0 14px; text-wrap: balance; }
-h2 { font-size: 19px; margin: 40px 0 8px; }
-p { margin: 0 0 12px; color: var(--soft); }
-.panel { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 22px; margin: 26px 0; }
-label { display: block; font-weight: 700; margin-bottom: 10px; }
-input[type=file] { width: 100%; padding: 13px; border: 1.5px dashed #9da1ab; border-radius: 10px; background: #fafaf8; color: inherit; font: inherit; }
-progress { width: 100%; height: 12px; margin: 18px 0 6px; accent-color: var(--blue); }
-#status { margin: 12px 0 0; font-variant-numeric: tabular-nums; }
-#result { margin-top: 16px; }
-#result h3 { margin: 0 0 4px; font-size: 19px; }
-button, .button { font: inherit; font-weight: 700; cursor: pointer; border-radius: 10px; padding: 11px 18px; }
-.button { display: inline-block; background: var(--blue); color: #fff; text-decoration: none; margin-top: 6px; }
-#cancel { background: none; border: 1.5px solid #9da1ab; color: var(--ink); margin-top: 12px; }
-:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
-a { color: var(--blue); }
-code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .88em; overflow-wrap: anywhere; }
-ol { padding-left: 22px; color: var(--soft); } li { margin-bottom: 6px; }
-footer { margin-top: 44px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 14px; }
-[hidden] { display: none !important; }
-</style>
+<meta name="theme-color" content="#1a6bf0">
+<link rel="icon" href="art/welcome.webp">
+<link rel="stylesheet" href="page.css">
 <script src="config.js" defer></script>
 <script src="builder.js" defer></script>
+<script src="race.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
-<header><img src="icon.png" width="288" height="160" alt="PortableKart"></header>
 <main>
-<h1>Build PortableKart from your own cartridge</h1>
-<p>PortableKart runs a 2005 dual-screen kart racer natively on the PSP. There is no game in it: this page translates and compiles the program from your dump, here in your browser. Your dump is never uploaded.</p>
-<div class="panel">
-<label for="dump">Choose your Mario Kart DS (USA) dump, a .nds file</label>
-<input id="dump" type="file" accept=".nds,application/octet-stream" aria-describedby="status" disabled>
-<progress id="progress" max="100" value="0" aria-label="Build progress" hidden></progress>
-<p id="status" role="status" aria-live="polite">Loading…</p>
-<button id="cancel" type="button" hidden>Cancel</button>
-<div id="result" hidden><h3 id="title"></h3><p id="text"></p><a id="save" class="button" hidden>Save PortableKart.zip</a></div>
-<noscript><p>This page needs JavaScript.</p></noscript>
-</div>
-<p>It takes a few minutes on a computer. Chrome, Edge and Safari are the fastest; Firefox works but takes much longer. Keep the page open until it finishes. Phones usually don't have enough memory.</p>
-<h2>Put it on your PSP</h2>
-<ol>
-<li>Unzip <code>PortableKart.zip</code>. It holds a <code>PSP</code> folder with your build and your dump.</li>
-<li>Copy that <code>PSP</code> folder to the root of the memory card. Your PSP needs custom firmware.</li>
-<li>Start PortableKart from the Game menu. In PPSSPP, open <code>EBOOT.PBP</code> from the unzipped folder.</li>
-</ol>
-<h2>Which dump works</h2>
-<p>Only the first USA release, game code <code>AMCE</code>, version 0, 32 MB, SHA-1 <code>691e00d9a5dd80b04f80cc7559503e8b06848785</code>. A trimmed dump of it works too. Make the dump yourself from a cartridge you own. Please don't ask for dumps or share the finished files: they contain the game.</p>
-<footer>
-<p><a href="https://github.com/Memetrix/portablekart">Source code and help</a> · <a href="https://github.com/Memetrix/portablekart/blob/main/NOTICE.md">Credits and licences</a></p>
-<p>An unofficial fan project, not affiliated with or endorsed by Nintendo or Sony. Mario Kart is a trademark of Nintendo.</p>
-</footer>
+<section id="screen" data-state="menu" aria-label="Builder">
+  <canvas id="road" aria-hidden="true"></canvas>
+
+  <div id="hud" aria-hidden="true">
+    <div class="slot"><img id="item" src="art/mode_missions.webp" alt=""></div>
+    <div class="lap"><b id="lap">Grid</b><span id="clock">0:00.000</span></div>
+    <div id="lights"><i></i><i></i><i></i></div>
+    <div class="big"><span id="percent">0</span><small>%</small></div>
+    <svg id="map" viewBox="0 0 220 120"><path class="edge" pathLength="100"/><path class="way" pathLength="100"/><path class="done" pathLength="100"/><g id="dots"></g><circle id="me" r="8"/></svg>
+  </div>
+
+  <div id="menu">
+    <h1>Build PortableKart from your own cartridge</h1>
+    <p>A 2005 dual-screen kart racer, running natively on the PSP. This page has no game in it: it makes one from your dump, right here in your browser. The dump is never uploaded.</p>
+    <input id="dump" type="file" accept=".nds,application/octet-stream" aria-describedby="status needs" disabled>
+    <label for="dump" class="pill lit"><img src="art/mode_gp.webp" alt="" width="40" height="40">Choose your dump</label>
+    <p id="needs">Mario Kart DS, USA, a .nds file. You can also drop it anywhere on this screen.</p>
+  </div>
+
+  <div id="result" hidden>
+    <img id="prize" src="art/mode_gp.webp" alt="">
+    <h2 id="title"></h2>
+    <p id="text"></p>
+    <table id="times"><caption class="off">Build times</caption><tbody></tbody></table>
+    <div class="row"><a id="save" class="pill lit" hidden>Save PortableKart.zip</a><button id="again" type="button" class="pill">Choose another file</button></div>
+  </div>
+
+  <div id="bar">
+    <p id="status" role="status" aria-live="polite">Loading…</p>
+    <progress id="progress" class="off" max="100" value="0" aria-label="Build progress" hidden></progress>
+    <button id="cancel" type="button" hidden><i></i>Cancel</button>
+    <a id="down" href="#install"><i class="x"></i>How it works</a>
+  </div>
+</section>
+<noscript><p class="nojs">This page needs JavaScript.</p></noscript>
+
+<section id="install" class="band blue">
+  <div class="wrap split">
+    <img class="poster" src="art/grid.webp" width="900" height="1200" alt="" loading="lazy">
+    <div>
+      <h2>From the dump to the PSP</h2>
+      <ol class="laps">
+        <li><h3>Build</h3><p>Choose your dump and keep this page open. A computer needs a few minutes. Chrome, Edge and Safari are the fastest; Firefox takes much longer. Phones usually don't have enough memory.</p></li>
+        <li><h3>Copy</h3><p>Unzip <code>PortableKart.zip</code>. It holds a <code>PSP</code> folder with your build and your dump. Copy that folder to the root of the memory card.</p></li>
+        <li><h3>Race</h3><p>Start PortableKart from the Game menu. The PSP needs custom firmware. In PPSSPP, open <code>EBOOT.PBP</code> from the unzipped folder.</p></li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<section class="band slate">
+  <div class="wrap">
+    <h2>What you can play</h2>
+    <div id="modes">
+      <div class="info" aria-live="polite"><img id="mode-art" src="art/mode_gp.webp" alt=""><h3 id="mode-name">Grand Prix</h3><p id="mode-text">Four races for a cup, against seven computer drivers.</p></div>
+      <ul id="mode-list"></ul>
+    </div>
+  </div>
+</section>
+
+<section class="band road">
+  <div class="wrap facts">
+    <div><h2>Which dump works</h2>
+      <p>Only the first USA release: game code <code>AMCE</code>, version 0, 32 MB. A trimmed dump of it works too. Its SHA-1 is <code>691e00d9a5dd80b04f80cc7559503e8b06848785</code>.</p>
+      <p>Make the dump yourself, from a cartridge you own. Please don't ask for dumps and don't share finished builds: a build contains the game.</p></div>
+    <div><h2>Which PSP works</h2>
+      <p>PSP-2000, PSP-3000, PSP Go and PPSSPP. The PSP-1000 does not have enough memory.</p>
+      <p>This build has been tested in PPSSPP, not on a real PSP yet. On a PSP Go, keep the game on a memory card: from the internal storage it can stop for about 30 seconds.</p></div>
+  </div>
+</section>
 </main>
+
+<footer>
+  <div class="wrap">
+    <nav><a href="https://github.com/Memetrix/portablekart">Source code</a><a href="https://github.com/Memetrix/portablekart/issues">Report a problem</a><a href="https://github.com/Memetrix/portablekart/blob/main/NOTICE.md">Credits and licences</a></nav>
+    <p>An unofficial fan project, not affiliated with or endorsed by Nintendo or Sony. Mario Kart is a trademark of Nintendo.</p>
+  </div>
+</footer>
 </body>
 </html>

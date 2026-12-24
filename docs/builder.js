@@ -63,20 +63,20 @@ class Builder {
     const names = Object.keys(PK.files).filter(n => !n.startsWith('pyodide/'));
     const total = names.reduce((s, n) => s + PK.files[n][0], 0);
     let got = 0;
-    say(0, 'Downloading the build tools…');
-    const parts = await Promise.all(names.map(n => this.load(n, k => { got += k; say(8 * got / total, 'Downloading the build tools…'); })));
+    say(0, 'Getting the tools…');
+    const parts = await Promise.all(names.map(n => this.load(n, k => { got += k; say(8 * got / total, 'Getting the tools…'); })));
     const file = Object.fromEntries(names.map((n, i) => [n, parts[i]]));
     const kit = untar(await gunzip(file['kit/kit.tar.gz']));
     const wasm = {};
     for (const t of ['cc1', 'as', 'ld', 'fixup', 'strip']) wasm[t] = await WebAssembly.compile(file['tools/' + t + '.wasm']);
 
     // 2. the dump's program, translated to C
-    say(8, 'Reading the game’s program from your dump…');
+    say(8, 'Reading your dump…');
     const py = Object.fromEntries(Object.entries(kit).filter(([k]) => k.startsWith('recomp/')));
     let step = 0;
     const gen = await this.job('translate-worker.js', { rom, py }, [], () => {
       step++;
-      say(8 + 27 * (1 - Math.exp(-step / 8)), 'Translating the game’s program…');
+      say(8 + 27 * (1 - Math.exp(-step / 8)), 'Translating…');
     });
 
     // 3. compile
@@ -91,8 +91,9 @@ class Builder {
     headers['gen/funcs.h'] = gen['funcs.h'];
     const objects = {};
     let built = 0;
-    const label = () => 'Compiling for the PSP, ' + Object.keys(objects).length + ' of ' + units.length + '…';
-    say(35, label());
+    const label = () => 'Compiling, ' + Object.keys(objects).length + ' of ' + units.length + '…';
+    const info = () => ({ done: Object.keys(objects).length, lanes: Math.min(lanes, units.length - Object.keys(objects).length) });
+    say(35, label(), info());
     const lane = async () => {
       while (queue.length) {
         const n = queue.shift();
@@ -104,7 +105,7 @@ class Builder {
           objects[n] = await this.job('compile-worker.js', input); // (a worker short of memory: once more)
         }
         built += weight(n);
-        say(35 + 57 * built / all, label());
+        say(35 + 57 * built / all, label(), info());
       }
     };
     await Promise.all(Array.from({ length: lanes }, lane));
