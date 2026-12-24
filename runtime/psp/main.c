@@ -35,23 +35,30 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 PSP_MAIN_THREAD_STACK_SIZE_KB(384);
 /* texture and display-list caches live on the heap; thread stacks come from what is left
  * (with MEMSIZE=1 the later models give the program all of their 64 MB) */
-/* The heap takes all the memory the program leaves but 2 MB, for the threads' stacks and the system's
- * modules (the network's). Decided by the C library at its first allocation, which comes before any code of
- * ours. A PSP-1000 ends up with 7 MB of it (heap_kb), a later model with more than 30. */
-int sce_newlib_heap_kb_size = -1; /* (negative: all but the threshold; 0 would be no heap) */
-int sce_newlib_heap_threshold_kb_size = 2048;
+/* The heap: the C library's own _sbrk takes a fixed size or all but a fixed rest; this one looks at what there
+ * is. On a PSP-1000 (some 9 MB left beside the program) the system keeps 2 MB; the later models have 36 and more,
+ * and there it keeps 12: threads, the network's modules and the system's dialogs live outside the heap.
+ * (Called first by the C library before main: it cannot wait for a constructor.) */
 static u32 heap_kb;
-static void heap_size(void) {
-    u32 lo = 1024, hi = 64 * 1024; /* the largest block to be had */
-    while (hi - lo > 64) {
-        u32 mid = (lo + hi) / 2;
-        void *volatile p = malloc(mid << 10);
-        if (p) lo = mid;
-        else hi = mid;
-        free(p);
+extern SceUID __psp_heap_blockid; /* (the C library gives it back at exit) */
+void *_sbrk(ptrdiff_t n) {
+    static char *base, *top, *at;
+    if (!base) {
+        u32 room = sceKernelMaxFreeMemSize();
+        room -= room > (24u << 20) ? 12u << 20 : 2u << 20;
+        SceUID id = sceKernelAllocPartitionMemory(PSP_MEMORY_PARTITION_USER, "heap", PSP_SMEM_Low, room, 0);
+        if (id < 0) return (void *)-1;
+        __psp_heap_blockid = id;
+        base = at = sceKernelGetBlockHeadAddr(id), top = base + room, heap_kb = room >> 10;
     }
-    heap_kb = lo;
-    g_low_mem = lo < 14 * 1024;
+    if (n > top - at || n < base - at) return (void *)-1;
+    char *was = at;
+    at += n;
+    return was;
+}
+static void heap_size(void) {
+    free(malloc(1024)); /* (the heap is there from here on) */
+    g_low_mem = heap_kb < 14 * 1024;
 }
 
 static char game_dir[256] = "ms0:/PSP/GAME/MKDS";
