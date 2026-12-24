@@ -1111,6 +1111,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--seeds", help="CSV with an 'ea' column of known function addresses (optional)")
     ap.add_argument("--hle", default=os.path.join(os.path.dirname(__file__), "hle.json"))
+    ap.add_argument("--hot", help="list of the functions to compile; the others are interpreted")
     ap.add_argument("--per-file", type=int, default=400)
     a = ap.parse_args()
 
@@ -1266,6 +1267,13 @@ def main():
         if t not in native:
             print(f"warning: {t:08X} ({natrepl[t]}=) is not on the native calling convention: the game's code is called")
     natrepl = {t: n for t, n in natrepl.items() if t in native}
+    # functions left to the interpreter (runtime/src/interp.c): all but the listed ones
+    cold = set()
+    if a.hot:
+        hot = {int(l.split()[0], 16) for l in open(a.hot) if l.strip() and l[0] != "#"}
+        for funcs in result.values():
+            cold |= {f for f in funcs.values() if f.addr not in hot and (f.addr not in hle or f.addr in keep)}
+        print(f"{len(cold)} functions left to the interpreter")
     em = Emitter(result, hle, native, natrepl)
     report = open(os.path.join(a.out, "recomp_report.txt"), "w")
     decls = []
@@ -1273,14 +1281,21 @@ def main():
     for nm, funcs in result.items():
         fl = [funcs[k] for k in sorted(funcs)]
         for f in fl:
-            if f.addr in native:
+            if f in cold:
+                th = int(f.thumb)
+                if f.addr in native:
+                    decls.append(f"static inline u64 {f.name}(Cpu *c, u32 sp, u32 r0, u32 r1, u32 r2, u32 r3) {{ return interp_native(c, sp, r0, r1, r2, r3, 0x{f.addr:08X}u, {th}); }}")
+                else:
+                    decls.append(f"static inline void {f.name}(Cpu *c) {{ interp_run(c, 0x{f.addr:08X}u, {th}); }}")
+            elif f.addr in native:
                 decls.append(f"u64 {f.name}(Cpu *c, u32 sp, u32 r0, u32 r1, u32 r2, u32 r3);")
             else:
                 decls.append(f"void {f.name}(Cpu *c);")
             for addr, why in f.bad:
                 report.write(f"{f.name} {addr:08X} {why}\n")
-        for i in range(0, len(fl), a.per_file):
-            chunk = fl[i : i + a.per_file]
+        emitted = [f for f in fl if f not in cold]
+        for i in range(0, len(emitted), a.per_file):
+            chunk = emitted[i : i + a.per_file]
             path = os.path.join(a.out, f"{nm}_{i // a.per_file:03d}.c")
             with open(path, "w") as out:
                 out.write('#include "recomp.h"\n\n')
@@ -1303,7 +1318,9 @@ def main():
             t.write(f"const FuncEntry g_funcs_{nm}[] = {{\n")
             for f in fl:
                 # (bit 0 of the address: a native function, called through dispatch.c call_native)
-                if f.addr in native and f.addr not in hle:
+                if f in cold and f.addr not in hle and not (nm == "main" and f.addr in natrepl):
+                    t.write(f"    {{0x{f.addr:08X}u, interp_{'thumb' if f.thumb else 'arm'}}},\n")
+                elif f.addr in native and f.addr not in hle:
                     fn = f"NAT_{natrepl[f.addr]}" if nm == "main" and f.addr in natrepl else f.name
                     t.write(f"    {{0x{f.addr:08X}u | 1u, (GuestFn){fn}}},\n")
                 else:

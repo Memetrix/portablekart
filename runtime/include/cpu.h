@@ -33,7 +33,20 @@ typedef struct Cpu {
 
 #define PAGE_SHIFT 14
 #define PAGE_MASK 0x3FFFu
-extern u8 *g_pages[1u << (32 - PAGE_SHIFT)];
+/* the table covers the first 256 MB, where all of the DS's memory lies, and one empty page for every
+ * address above (the game follows garbage pointers now and then; they must read as unmapped) */
+#define NPAGES (1u << (28 - PAGE_SHIFT))
+static inline __attribute__((always_inline)) u32 page_of(u32 a) {
+    u32 p = a >> PAGE_SHIFT;
+#ifdef __psp__
+    __asm__("min %0, %1, %2" : "=r"(p) : "r"(p), "r"(NPAGES)); /* (GCC makes a compare and a move of it) */
+#else
+    if (p > NPAGES) p = NPAGES;
+#endif
+    return p;
+}
+#define PAGE_OF(a) page_of(a)
+extern u8 *g_pages[NPAGES + 1];
 
 u32 io_rd32(u32 a);
 u32 io_rd16(u32 a);
@@ -206,7 +219,7 @@ static inline __attribute__((always_inline)) u32 rd32(u32 a) {
         if (io_inline_rd(a & ~3u, 4, &v)) return v;
         return IO_RD32(a & ~3u);
     }
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) return *(u32 *)(p + (a & (PAGE_MASK & ~3u)));
     return IO_RD32(a & ~3u);
 }
@@ -218,7 +231,7 @@ static inline __attribute__((always_inline)) u32 rd16(u32 a) {
         if (io_inline_rd(a & ~1u, 2, &v)) return v;
         return IO_RD16(a & ~1u);
     }
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) return *(u16 *)(p + (a & (PAGE_MASK & ~1u)));
     return IO_RD16(a & ~1u);
 }
@@ -226,7 +239,7 @@ static inline __attribute__((always_inline)) u32 rd8(u32 a) {
     MEMSIM(a);
     if (KNOWN(a, 0x02)) return *(const u8 *)KNOWN_RAM(a);
     if (KNOWN(a, 0x04)) return IO_RD8(a);
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) return p[a & PAGE_MASK];
     return IO_RD8(a);
 }
@@ -240,7 +253,7 @@ static inline __attribute__((always_inline)) void wr32(u32 a, u32 v) {
         if (!io_inline_wr(a & ~3u, v, 4)) IO_WR32(a & ~3u, v);
         return;
     }
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) *(u32 *)(p + (a & (PAGE_MASK & ~3u))) = v;
     else IO_WR32(a & ~3u, v);
 }
@@ -254,7 +267,7 @@ static inline __attribute__((always_inline)) void wr16(u32 a, u32 v) {
         if (!io_inline_wr(a & ~1u, v & 0xFFFF, 2)) IO_WR16(a & ~1u, v);
         return;
     }
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) *(u16 *)(p + (a & (PAGE_MASK & ~1u))) = (u16)v;
     else IO_WR16(a & ~1u, v);
 }
@@ -268,7 +281,7 @@ static inline __attribute__((always_inline)) void wr8(u32 a, u32 v) {
         IO_WR8(a, v);
         return;
     }
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     if (LIKELY(p != 0)) p[a & PAGE_MASK] = (u8)v;
     else IO_WR8(a, v);
 }
@@ -285,7 +298,7 @@ static inline __attribute__((always_inline)) u8 *stack_base(u32 sp) {
 #endif
     if (LIKELY((sp >> 23) == 4)) return (u8 *)RAM_BIAS; /* DTCM and main RAM share the window */
     /* the boot code's first calls run on the BIOS stack (shared WRAM): its page, as mapped */
-    u8 *p = g_pages[sp >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(sp)];
     return p ? p - (sp & ~PAGE_MASK) : (u8 *)RAM_BIAS;
 }
 /* the runtime moved sp (boot, thread switch, interrupt entry, mode switch): refresh the stack base */
@@ -312,7 +325,7 @@ static inline __attribute__((always_inline)) u32 *blk(u32 a, u32 len) {
 #ifdef RT_MEMSIM
     for (u32 o = 0; o < len; o += 4) memsim(a + o);
 #endif
-    u8 *p = g_pages[a >> PAGE_SHIFT];
+    u8 *p = g_pages[PAGE_OF(a)];
     u32 o = a & (PAGE_MASK & ~3u);
     if (LIKELY(p != 0 && o + len <= 0x4000u)) return (u32 *)(p + o);
     return 0;
@@ -404,11 +417,20 @@ void site_gap(u32 site, u32 a); /* host: a window site reached the gap between m
 #define BLKW(s, a, len) BLKW_(s, a, len)
 #define BLKWA(s, a, len) BLKW_(s, a, len)
 /* U: the same sites in functions the profile saw run (hot), whose census covered them: on the PSP
- * (RT_TRUST_SITES) the window test and its out-of-line slow path go, the address goes straight
- * through the bias; host builds keep the test and count any miss (g_site_miss). */
+ * (RT_TRUST_SITES) the window test and its out-of-line slow path go. The address is kept inside the
+ * window (its low 23 bits, one ext): the census cannot see every pointer (courses 3 and 8 follow a null
+ * one), and past the window there is no memory. Blocks keep their test: one may run past the window's
+ * end. Host builds keep every test and report any miss (site_umiss). */
 #if defined(RT_TRUST_SITES) && !defined(RT_TRACE) && !defined(RT_SITES) && !defined(RT_MEMSIM)
+#ifndef RT_TRUST_U_PLAIN
+#define SITE_RDU(T, MASK, a) (*(const T *)(RAM_BIAS + 0x02000000u + ((u32)(a) & (0x7FFFFFu & (MASK)))))
+#define SITE_WRU(T, MASK, a, v) (*(T *)(RAM_BIAS + 0x02000000u + ((u32)(a) & (0x7FFFFFu & (MASK)))) = (T)(v))
+#define BLKWU(s, a, len) BLKW(s, a, len)
+#else /* (measurement: straight through the bias, whatever the address) */
 #define SITE_RDU(T, MASK, a) (*(const T *)(RAM_BIAS + ((u32)(a) & (MASK))))
 #define SITE_WRU(T, MASK, a, v) (*(T *)(RAM_BIAS + ((u32)(a) & (MASK))) = (T)(v))
+#define BLKWU(s, a, len) ((u32 *)(RAM_BIAS + (u32)(a)))
+#endif
 #define RD16WU(s, a) SITE_RDU(u16, ~0u, a)
 #define RD8WU(s, a) SITE_RDU(u8, ~0u, a)
 #define LDRWWU(s, a) SITE_RDU(u32, ~0u, a)
@@ -421,7 +443,6 @@ void site_gap(u32 site, u32 a); /* host: a window site reached the gap between m
 #define WR32WAU(s, a, v) SITE_WRU(u32, ~3u, a, v)
 #define WR16WAU(s, a, v) SITE_WRU(u16, ~1u, a, v)
 #define WR8WAU(s, a, v) SITE_WRU(u8, ~0u, a, v)
-#define BLKWU(s, a, len) ((u32 *)(RAM_BIAS + (u32)(a)))
 #define BLKWAU(s, a, len) BLKWU(s, a, len)
 /* M: the same in functions that run only in the race scene (tools/recomp/race_only.txt), many callers
  * or not: the address is kept inside the window (its low 23 bits, one ext), so a pointer the census

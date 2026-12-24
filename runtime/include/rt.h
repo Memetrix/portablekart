@@ -19,6 +19,9 @@ extern u8 g_io[0x2000] __attribute__((aligned(16)));
 #define MAIN16(a) (*(u16 *)&g_main[(a) & 0x3FFFFE])
 
 void mem_init(void);
+extern int g_low_mem;            /* a PSP-1000: 24 MB for everything (pool.c) */
+void *big_alloc(u32 size);       /* a buffer kept for the whole run, 64-byte aligned, zeroed */
+void big_report(void);
 void mem_map_vram(void);
 
 /* Interrupts (bits of IE/IF) */

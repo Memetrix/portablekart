@@ -113,7 +113,7 @@
     ['VS', 'mode_vs', 'Single races by your own rules: class, course and how hard the rivals are.'],
     ['Battle', 'mode_battle', 'Pop balloons or collect shines in the arenas.'],
     ['Missions', 'mode_missions', 'Short challenges, level by level, with a boss at the end of each.'],
-    ['Multiplayer', 'mp_quick', 'Race people nearby over ad hoc, or online through a lobby server that anyone can run.']
+    ['Multiplayer', 'mp_quick', 'Nearby over ad hoc, or online through a lobby server that anyone can run. In PPSSPP only for now: a real PSP doesn\'t connect yet.']
   ];
   const pick = i => {
     const [name, art, text] = modes[i];

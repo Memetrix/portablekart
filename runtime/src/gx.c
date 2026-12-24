@@ -24,6 +24,7 @@ static int stack_error;
 static GxFrame frames[3];
 static int cur;
 GxFrame *g_gx_ready;
+int g_gx_peak[5]; /* the most a frame used: polygons, CPU vertices, batches, lit vertices, indices */
 
 /* vertex state */
 static u32 color_rgb;            /* current vertex colour (15-bit) */
@@ -2221,7 +2222,7 @@ void HLE_CpuSend32(Cpu *c) {
     if (dst == 0x04000400u) {
         u32 a = src, left = n;
         while (left) {
-            u8 *p = g_pages[a >> PAGE_SHIFT];
+            u8 *p = g_pages[PAGE_OF(a)];
             u32 in_page = (0x4000u - (a & PAGE_MASK)) >> 2, k = left < in_page ? left : in_page;
             if (p) gx_fifo_block((const u32 *)(p + (a & (PAGE_MASK & ~3u))), k);
             else
@@ -2540,6 +2541,11 @@ static void gx_swap(u32 param) {
     f->alpha_ref = g_io[0x340] & 31;
     g_gx_ready = f;
     cur = (cur + 1) % 3;
+    if (F()->npolys > g_gx_peak[0]) g_gx_peak[0] = F()->npolys;
+    if (F()->nverts > g_gx_peak[1]) g_gx_peak[1] = F()->nverts;
+    if (F()->nbatches > g_gx_peak[2]) g_gx_peak[2] = F()->nbatches;
+    if (F()->ndyn > g_gx_peak[3]) g_gx_peak[3] = F()->ndyn;
+    if (F()->nidx > g_gx_peak[4]) g_gx_peak[4] = F()->nidx;
     F()->npolys = 0;
     F()->nverts = 0;
     F()->nbatches = 0;
@@ -2555,6 +2561,13 @@ static void gx_swap(u32 param) {
 }
 
 void gx_init(void) {
+    for (int i = 0; i < 3 && !frames[i].polys; i++) {
+        frames[i].batches = big_alloc(sizeof(GxBatch) * GX_MAX_BATCHES);
+        frames[i].dyn = big_alloc(sizeof(GxDynVert) * GX_MAX_DYN);
+        frames[i].idx = big_alloc(sizeof(u16) * GX_MAX_IDX);
+        frames[i].polys = big_alloc(sizeof(GxPoly) * GX_MAX_POLYS);
+        frames[i].verts = big_alloc(sizeof(GxVertex) * GX_MAX_VERTS);
+    }
     mtx_identity(proj);
     mtx_identity(pos);
     mtx_identity(vec);

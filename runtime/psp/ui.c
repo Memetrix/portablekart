@@ -23,6 +23,9 @@ static int map_dirty;
 static int vs_cup_after_race; /* VS: the cup screen came after a race (NEXT COURSE), not from the rules */
 static int arena_after_race; /* battle: the arena screen came after a match */
 static void cfg_save(void);
+extern u32 g_keys;                     /* arm7.c: the frame's keys, as the game gets them */
+extern volatile int g_mic_blow;        /* mic.c: somebody blows into the microphone */
+int psp_mic_heard(void);
 static int cfg_autogas(void);
 static void cfg_autogas_toggle(void);
 static int last_mode = -1; /* the single player mode last chosen (3 battle) */
@@ -3078,18 +3081,20 @@ void ui_race_hud(float rcx, float rcy, float rr) {
                 snprintf(t, sizeof t, "%d", cnt[i]);
                 if (!big_number(467, y + 3, 14, t, C_WHT, C_DEEP, AL_CENTER)) text(467, y + 5, 1.5f, t, mine ? C_DEEP : C_WHT, AL_CENTER, 0);
             }
-            /* the DS blows balloons up with its microphone; here SELECT held, off the gas, does it:
-             * said at the bottom while the player has room for one more */
-            int my = rd8(bs + 0x4C + (u32)me * 0x70);
-            if (my >= 1 && my < 3 && !race_over()) {
-                const char *a = "HOLD", *b = "OFF THE GAS: +1 BALLOON";
-                float wa = text_w(a, 1), wb = text_w(b, 1), wp = button_w(B_SELECT);
-                float w = 6 + wa + 5 + wp + 5 + wb + 6, x = 240 - w / 2;
-                rrect(x, 248, w, 18, 5, 0xC0401808, 0xC0401808);
+            /* how to blow up a balloon, at the bottom while the player has room for one and one to spare (the
+             * battle state's +0x50): into the microphone where there is one, or with SELECT; both only off the
+             * gas and the brake. A try on the gas is told so. */
+            int my = rd8(bs + 0x4C + (u32)me * 0x70), spare = rd8(bs + 0x50 + (u32)me * 0x70);
+            if (my >= 1 && my < 3 && spare > 0 && spare < 10 && !race_over()) {
+                int trying = (g_keys & 4) || g_mic_blow, driving = (g_keys & 3) != 0;
+                const char *a = trying && driving ? "LET GO OF THE GAS AND THE BRAKE!" : trying ? "KEEP GOING..." :
+                                psp_mic_heard() ? "+1 BALLOON: NO GAS, BLOW INTO THE MIC OR HOLD" : "+1 BALLOON: LET GO OF THE GAS AND HOLD";
+                float wa = text_w(a, 1), w = 6 + wa + (trying ? 0 : 5 + button_w(B_SELECT)) + 6, x = (float)(int)(240 - w / 2);
+                u32 plate = trying && driving ? 0xD02020C0 : 0xC0401808;
+                rrect(x, 248, w, 18, 5, plate, plate);
                 box_add(x - 4, 244, w + 8, 26); /* the plate sets the line's room */
-                text(x + 6, 253, 1, a, C_WHT, AL_LEFT, 0);
-                text(x + 6 + wa + 5 + wp + 5, 253, 1, b, C_WHT, AL_LEFT, 0);
-                button(x + 6 + wa + 5, 257, B_SELECT); /* the pill last: its label is drawn in another font */
+                text(x + 6, 253, 1, a, trying && !driving ? C_YEL : C_WHT, AL_LEFT, 0);
+                if (!trying) button(x + 6 + wa + 5, 257, B_SELECT); /* the pill last: its label is drawn in another font */
             }
         }
     }
@@ -4681,7 +4686,8 @@ static u32 ui_filter_keys1(u32 k) {
         k &= ~0x400u;
     }
     u32 out = ui_filter_keys2(k);
-    if (autogas_now()) out = (out & 2) ? (out & ~1u) : (out | 1u);
+    /* (a balloon is blown up off the gas: SELECT or a blow lets go of it) */
+    if (autogas_now() && !(last_mode == 3 && ((out & 4) || g_mic_blow))) out = (out & 2) ? (out & ~1u) : (out | 1u);
     if (lay_on > 0 && ui_scene() == 1) {
         static u32 last_in = 0xFFFF, last_out = 0xFFFF;
         if (k != last_in || out != last_out) {

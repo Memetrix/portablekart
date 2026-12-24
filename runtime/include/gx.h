@@ -122,13 +122,13 @@ typedef struct GxPoly {
 } GxPoly;
 
 /* the DS limits: 2048 polygons and 6144 vertices per frame (clipping can add vertices) */
-#define GX_MAX_POLYS 2048
-#define GX_MAX_VERTS 12288
+#define GX_MAX_POLYS (g_low_mem ? 1024 : 2048)
+#define GX_MAX_VERTS (g_low_mem ? 2048 : 12288) /* (nearly everything goes to the GE as batches) */
 
-#define GX_MAX_BATCHES 1024
+#define GX_MAX_BATCHES (g_low_mem ? 384 : 1024)
 #define GX_MAX_BONES 256
-#define GX_MAX_DYN 16384
-#define GX_MAX_IDX 16384
+#define GX_MAX_DYN (g_low_mem ? 4096 : 16384)
+#define GX_MAX_IDX (g_low_mem ? 4096 : 16384)
 
 typedef struct GxFrame {
     int npolys, nverts, nbatches, ndyn, nidx, nbones;
@@ -136,11 +136,11 @@ typedef struct GxFrame {
     float bones[GX_MAX_BONES][16]; /* skinned batches' matrices */
     float bw_min, bw_max; /* w extent of the cluster boxes drawn as batches */
     float zclip_w;        /* the near plane's w of the pieces the GE clips (0: none); the frame's depth range starts there */
-    GxBatch batches[GX_MAX_BATCHES];
-    GxDynVert dyn[GX_MAX_DYN];
-    u16 idx[GX_MAX_IDX];  /* indices of batches with their own triangle lists (GxBatch.ix) */
-    GxPoly polys[GX_MAX_POLYS];
-    GxVertex verts[GX_MAX_VERTS];
+    GxBatch *batches;     /* (the arrays: gx_init, sizes above) */
+    GxDynVert *dyn;
+    u16 *idx;              /* indices of batches with their own triangle lists (GxBatch.ix) */
+    GxPoly *polys;
+    GxVertex *verts;
     u32 swap_param;       /* SWAP_BUFFERS parameter: bit 0 manual translucent sort, bit 1 W-buffer */
     int vx0, vy0, vx1, vy1; /* viewport at swap (DS screen pixels, y up from bottom) */
     u32 disp3dcnt, clear_color, clear_depth;

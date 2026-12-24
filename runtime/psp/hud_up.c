@@ -11,15 +11,15 @@
  * second sprite before the GE has drawn the first from it */
 #define UP_SLOTS 96
 #define UP_BYTES 16384 /* a 32x32 sprite at 2x in 32-bit colour, or a 64x64 one at 2x in indices */
-static u8 __attribute__((aligned(64))) up_mem[UP_SLOTS][UP_BYTES];
+static u8 (*up_mem)[UP_BYTES]; /* (taken by hud_up_alloc; none on a PSP-1000: the sprites stay as they are) */
 static u32 up_key[UP_SLOTS], up_hash[UP_SLOTS], up_clut[UP_SLOTS];
 static u8 up_fmt[UP_SLOTS];
-static u8 __attribute__((aligned(16))) x4[256 * 256], x2[128 * 128];
+static u8 *x4, *x2;
 /* larger sprites (up to 64x64: the start and finish signs, big icons): a small pool of 2x 32-bit
  * copies, least recently used first, never one already drawn from this frame */
 #define BIG_SLOTS 16
 #define BIG_BYTES (128 * 128 * 4)
-static u8 __attribute__((aligned(64))) big_mem[BIG_SLOTS][BIG_BYTES];
+static u8 (*big_mem)[BIG_BYTES];
 static u32 big_key[BIG_SLOTS], big_hash[BIG_SLOTS], big_clut[BIG_SLOTS], big_used[BIG_SLOTS], big_bw[BIG_SLOTS];
 static int on = -1, look = 1; /* look (switch mkds_up_look): 0 soft, 1 crisp edges (the default: the user's pick), 2 bolder */
 
@@ -81,7 +81,7 @@ static void up4(const u8 *tex, int bw, int h, const u32 *clut, u32 *o) {
 
 
 /* the same for direct-colour sprites (1555, bit 15 opaque): EPX on the colours themselves */
-static u16 __attribute__((aligned(16))) x4c[256 * 256], x2c[128 * 128];
+static u16 *x4c, *x2c; /* (the same scratch memory as x4r, x2r: one copy is made at a time) */
 static void epx2c(const u16 *src, int bw, int h, u16 *dst) {
     int dw = bw * 2;
     for (int y = 0; y < h; y++)
@@ -180,7 +180,15 @@ const u8 *hud_up_direct(const u8 *tex, int bw, int h) {
 
 /* the same for the UI's own 32-bit copies of the game's art: EPX on the colours (all transparent
  * texels count as one) */
-static u32 __attribute__((aligned(16))) x4r[256 * 256], x2r[128 * 128];
+static u32 *x4r, *x2r;
+void hud_up_alloc(void) {
+    hud_up_init();
+    if (g_low_mem) on = 0;
+    if (on != 1) return;
+    up_mem = big_alloc(UP_SLOTS * UP_BYTES), big_mem = big_alloc(BIG_SLOTS * BIG_BYTES);
+    x4r = big_alloc(256 * 256 * 4), x2r = big_alloc(128 * 128 * 4);
+    x4 = (u8 *)x4r, x2 = (u8 *)x2r, x4c = (u16 *)x4r, x2c = (u16 *)x2r;
+}
 static void epx2r(const u32 *src, int bw, int h, u32 *dst) {
     int dw = bw * 2;
     for (int y = 0; y < h; y++)

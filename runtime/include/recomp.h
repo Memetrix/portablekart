@@ -175,4 +175,11 @@ void ic_edge(u32 parent, u32 fn, u32 n);
 #define PROF_LEAVE ((void)0)
 #endif
 
+/* functions left to the interpreter (runtime/src/interp.c): funcs.h has an inline stub for each */
+void interp_run(Cpu *c, u32 addr, int thumb);
+u64 interp_native(Cpu *c, u32 sp, u32 r0, u32 r1, u32 r2, u32 r3, u32 addr, int thumb);
+void interp_arm(Cpu *c);
+void interp_thumb(Cpu *c);
+int lookup_known(u32 addr); /* a function starts there */
+
 #include "funcs.h"

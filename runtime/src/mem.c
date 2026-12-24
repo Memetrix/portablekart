@@ -3,7 +3,7 @@
 #include <string.h>
 #include "rt.h"
 
-u8 *g_pages[1u << (32 - PAGE_SHIFT)];
+u8 *g_pages[NPAGES + 1];
 
 /* Memory blocks are 16 KB aligned so a page pointer plus offset never crosses a block. */
 #define ALIGNED __attribute__((aligned(16384)))
