@@ -14,9 +14,7 @@
 #include <string.h>
 #include "rt.h"
 #include "snd.h"
-#ifdef MKDS_ME
 #include <pspsdk.h>
-#endif
 
 #define BUF 1024 /* samples per output block: 32 ms at 32 kHz */
 extern int snd_threaded;
@@ -39,6 +37,7 @@ static u32 run_us(void) {
 
 static int audio_thread(SceSize args, void *argp) {
     (void)args, (void)argp;
+    pspSdkDisableFPUExceptions(); /* (each thread has its own: a thread starts with them on, and one stops the whole console) */
     int k = 0;
     u32 run0 = run_us();
     u32 t_report = sceKernelGetSystemTimeLow(), acc = 0, blocks = 0;

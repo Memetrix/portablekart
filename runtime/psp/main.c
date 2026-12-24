@@ -59,6 +59,15 @@ const char *plat_game_dir(void) { return game_dir; }
 static int game_file(const char *name); /* is it in the game folder (listed once at boot) */
 #ifdef RT_PROFILE
 static void eftest(const char *stage); /* the internal storage's read test, stage by stage (profile build, mkds_eftest) */
+#elif defined(BOOT_STAGES)
+/* make psp PSP_EXTRA='-DRT_TRUST_SITES -DBOOT_STAGES', for a console that stops while loading: each step of the
+ * boot named on the screen as it begins, so the last line says where (a log would need the storage) */
+static void eftest(const char *stage) {
+    static int row = 20;
+    if (stage[0] < '4') return; /* (no screen yet) */
+    pspDebugScreenSetXY(3, row++);
+    pspDebugScreenPrintf("%s", stage);
+}
 #else
 #define eftest(stage) ((void)0)
 #endif
@@ -1945,10 +1954,13 @@ int main(int argc, char **argv) {
     eftest("4 debug screen and boot spinner");
     psp_audio_boot();
     eftest("5 audio channel open");
+    eftest("5a game folder read");
     crash_start();
+    eftest("5b microphone thread");
     void psp_mic_start(int test);
     psp_mic_start(read_number_file("mkds_mic_test") != 0);
     BOOT_MARK("crash");
+    eftest("5c game image");
     check_image();
     if (game_file("mkds_readtest")) { /* how fast the console reads a big file: the EBOOT itself */
         char path[300];
@@ -1968,10 +1980,12 @@ int main(int argc, char **argv) {
         BOOT_MARK("readtest");
     }
     {
+        eftest("5d VFPU test");
         extern void gx_vfpu_selftest(void);
         gx_vfpu_selftest();
     }
     BOOT_MARK("selftest");
+    eftest("5e buffers");
     {
         extern void obj_ge_alloc(void), bg_ge_alloc(void), radar_alloc(void), hud_up_alloc(void);
         for (int i = 0; i < 2; i++) gelist[i] = big_alloc((u32)GELIST_BYTES);
@@ -1979,6 +1993,7 @@ int main(int argc, char **argv) {
         obj_ge_alloc(), bg_ge_alloc(), radar_alloc(), hud_up_alloc();
         plat_log("memory: heap %u KB, %u KB outside it%s\n", heap_kb, (u32)sceKernelTotalFreeMemSize() >> 10, g_low_mem ? " (low memory)" : "");
     }
+    eftest("5f graphics");
     boot_spin_on = 0; /* the GE takes the screen over */
     while (boot_spin_running) sceKernelDelayThread(10 * 1000);
     ge_init();
