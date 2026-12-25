@@ -1,13 +1,13 @@
 // Generated: the files the page downloads (size, SHA-256) and the finished EBOOT.PBP every correct build gives.
 const PK = {
- "version": "0.2",
+ "version": "0.3",
  "dump": "691e00d9a5dd80b04f80cc7559503e8b06848785",
  "dumpBytes": 33554432,
- "eboot": "1431f640c29d445afce57715323f6690d24428252c9ff86e0d618e68d8e25386",
+ "eboot": "9d456493f055981ea5d4b21c8d109eb2d1e859b9abcfb48c88e9e2a3434e5cfc",
  "files": {
   "kit/kit.tar.gz": [
-   2106983,
-   "cef43c2588e13a76098fbfd7b8dc5b4b692471d84e1e913d21123f5369b025c5"
+   2140195,
+   "25bbe7048c3bfa3af115cf93c07093c95afcb3bade3c600a3d5f8a4368917477"
   ],
   "tools/cc1.wasm": [
    20891744,

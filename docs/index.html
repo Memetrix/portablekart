@@ -40,7 +40,7 @@
         <div class="verdict" aria-hidden="true"><img id="verdict" class="ink" src="art/stamp-released.webp" alt=""><img id="block" src="art/stamp.webp" alt="" width="760" height="434"></div>
         <h2 id="title"></h2>
         <p id="text"></p>
-        <div class="row"><a id="save" class="tape" hidden>Save PortableKart.zip</a><button id="again" type="button" class="plain">Choose another file</button></div>
+        <div class="row"><button id="put" type="button" class="tape" hidden>Write to the PSP</button><a id="save" class="tape" hidden>Save PortableKart.zip</a><button id="again" type="button" class="plain">Choose another file</button></div>
       </div>
 
       <table id="times"><caption class="off">Build steps and times</caption><tbody></tbody></table>
@@ -65,7 +65,7 @@
     <h2>From the dump to the PSP</h2>
     <ol>
       <li><h3>Build</h3><p>Choose your dump and keep this page open. A computer needs a few minutes. Chrome, Edge and Safari are the fastest; Firefox works, but can take 20 minutes. Phones usually don't have enough memory.</p></li>
-      <li><h3>Copy</h3><p>Unzip <code>PortableKart.zip</code>. It holds a <code>PSP</code> folder with your build and your dump. Copy that folder to the root of the memory card.</p></li>
+      <li><h3>Copy</h3><p>Connect the PSP by USB. Chrome and Edge on a computer write the game straight to it: press <b>Write to the PSP</b> and choose the memory card, or the PSP Go’s own storage. In other browsers save <code>PortableKart.zip</code>, unzip it and copy the <code>PSP</code> folder there.</p></li>
       <li><h3>Race</h3><p>Start PortableKart from the Game menu. The PSP needs custom firmware. In PPSSPP, open <code>EBOOT.PBP</code> from the unzipped folder.</p></li>
     </ol>
   </div>
@@ -81,7 +81,7 @@
       <tr><th scope="row">VS</th><td>Single races by your own rules: class, course and how hard the rivals are.</td></tr>
       <tr><th scope="row">Battle</th><td>Pop balloons or collect shines in the arenas.</td></tr>
       <tr><th scope="row">Missions</th><td>Short challenges, level by level, with a boss at the end of each.</td></tr>
-      <tr><th scope="row">Multiplayer</th><td>Nearby over ad hoc, or online through a lobby server that anyone can run. In PPSSPP only for now: a real PSP doesn't connect yet.</td></tr>
+      <tr><th scope="row">Multiplayer</th><td>Up to eight, online through a lobby server that anyone can run, or nearby over ad hoc. Your kart answers at once, however far away the others are.</td></tr>
     </table>
   </div>
   <figure class="photo"><img src="art/photo-forty.webp" width="1200" height="675" alt="Forty square lawyers in black suits and red ties stand behind the orange square at its desk."><figcaption>We sent forty lawyers. None of them came back.</figcaption></figure>
@@ -96,7 +96,7 @@
   <div class="tag">
     <h2>Which PSP works</h2>
     <p>Every PSP with custom firmware, and PPSSPP. The PSP-1000 is an experiment: it has half the memory of the later models, so the HUD lettering is plainer there.</p>
-    <p>Tested on a PSP Go and in PPSSPP; the <span class="whole">PSP-1000</span> only in PPSSPP. On a PSP Go, keep the game on a memory card: from the internal storage it can stop for about 30 seconds.</p>
+    <p>Tested on a PSP Go and in PPSSPP; the <span class="whole">PSP-1000</span> only in PPSSPP.</p>
   </div>
 </section>
 </main>

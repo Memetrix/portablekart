@@ -120,11 +120,7 @@ class Builder {
     const eboot = packPbp([kit['pack/PARAM.SFO'], kit['pack/ICON0.PNG'], null, null, kit['pack/PIC1.PNG'], null, elf, null]);
     const sha = await hex('SHA-256', eboot);
     if (sha !== PK.eboot) throw new Error('The finished program does not match the release (' + sha.slice(0, 12) + '). Reload the page and try again.');
-    const dir = 'PSP/GAME/PORTABLEKART/';
-    return zip([
-      [dir + 'EBOOT.PBP', eboot], [dir + 'net.prx', kit['pack/net.prx']], [dir + 'pk_nodes.txt', kit['pack/pk_nodes.txt']],
-      [dir + 'mkds.nds', rom]
-    ]);
+    return [['EBOOT.PBP', eboot], ['net.prx', kit['pack/net.prx']], ['pk_nodes.txt', kit['pack/pk_nodes.txt']], ['mkds.nds', rom]];
   }
 }
 
@@ -162,6 +158,42 @@ function packPbp(parts) {
 
 const CRC = (() => { const t = new Uint32Array(256); for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ c >>> 1 : c >>> 1; t[i] = c; } return t; })();
 function crc32(b) { let c = ~0; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ c >>> 8; return ~c >>> 0; }
+
+const HOME = ['PSP', 'GAME', 'PORTABLEKART'];
+
+// The finished game put straight on the PSP or its memory card: the root, or the PSP or GAME folder in it, was chosen.
+// Only the game's own files are written, each swapped in whole; saves, settings and an edited server list stay.
+async function putOnPsp(root, files, say) {
+  let dir = root, at = 1;
+  try {
+    dir = await root.getDirectoryHandle('PSP'); // (first: a card can be called PSP too)
+  } catch (e) {
+    if (e.name !== 'NotFoundError' && e.name !== 'TypeMismatchError') throw e;
+    at = HOME.indexOf(root.name.toUpperCase()) + 1;
+    if (!at) throw Object.assign(new Error('There is no PSP folder in “' + root.name + '”. Choose the memory card or the PSP itself.'), { name: 'NotPsp' });
+  }
+  for (const name of HOME.slice(at)) dir = await dir.getDirectoryHandle(name, { create: true });
+  const all = files.reduce((s, [, data]) => s + data.length, 0);
+  let done = 0;
+  for (const [name, data] of files) {
+    say(Math.floor(100 * done / all), name);
+    let old = null;
+    try { old = await (await dir.getFileHandle(name)).getFile(); } catch (e) { if (e.name !== 'NotFoundError') throw e; }
+    const keep = old && (name === 'pk_nodes.txt' || old.size === data.length && await hex('SHA-1', new Uint8Array(await old.arrayBuffer())) === await hex('SHA-1', data));
+    if (!keep) {
+      const handle = await dir.getFileHandle(name, { create: true }), out = await handle.createWritable();
+      try {
+        for (let p = 0; p < data.length; p += 1 << 20) {
+          await out.write(data.subarray(p, p + (1 << 20)));
+          say(Math.floor(100 * (done + Math.min(p + (1 << 20), data.length)) / all), name);
+        }
+        await out.close();
+      } catch (e) { await out.abort().catch(() => {}); throw e; }
+      if ((await handle.getFile()).size !== data.length) throw new Error(name + ' was not written whole.');
+    }
+    done += data.length;
+  }
+}
 
 // An uncompressed ZIP.
 function zip(entries) {

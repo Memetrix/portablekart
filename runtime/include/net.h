@@ -3,6 +3,7 @@
 #include "recomp.h"
 
 #define NET_VERSION 1
+#define NET_GAME 1 /* what consoles say to each other in a group: 0 to 0.2, 1 from 0.3 (quick match keeps them apart); 0-15 */
 #define NET_AIR_MAX 1200
 #define NET_PORT 31415
 
@@ -40,6 +41,10 @@ int plat_net_dialog_up(void); /* the PSP's network dialog is open: the game gets
 
 u32 net_console_id(void);
 void net_mac(u8 mac[6]);
+void net_own_name(u8 out[20]); /* as the others see it */
+int wfc_place(int racer);   /* its place as all consoles have it, 0 when it is no internet race */
+int wfc_ends_in(void);      /* seconds until the race is ended for those still out, -1 when not counted */
+const char *wfc_name(int racer); /* wfc.c: a racer of the internet race by name, 0 when not known */
 int net_start(void);
 int net_ready(void);
 int net_mode(void); /* NET_* as started, without starting anything */
@@ -61,6 +66,9 @@ typedef struct {
     int host;      /* this console made the group */
     int players;   /* in the group, this console included */
     int countdown; /* quick race: seconds to the start */
+    int votes;     /* quick race: × (ready) and △ (wait) count here (the host's version knows them) */
+    int ready;     /* this player has said ready */
+    int waits;     /* how many times more this player can ask for 30 seconds */
     int rating;    /* online: the player's level on the node */
     char note[64]; /* why the connection failed */
     int setup;     /* the cause is the setup, not the network: note is for the player */
@@ -68,4 +76,7 @@ typedef struct {
 void wm_lobby(WmLobby *l);
 const char *wm_auto_banner(void);
 u32 wm_auto_keys(u32 k);
+int wm_member_ready(u32 id); /* quick race: that player has said ready */
+int wm_racers(void);
+int wm_leave_ends(void); /* what leaving now does to the others: 0 they go on, 1 the only other leaves too, 2 they finish the race, 3 the group ends */
 void wm_leave_session(void); /* the player leaves: the others are told, our game sees its links end */

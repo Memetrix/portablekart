@@ -6,7 +6,7 @@ A native PSP port of a 2005 dual-screen kart racer, *Mario Kart DS*. It is not a
 
 ### [Build it in your browser](https://memetrix.github.io/portablekart/)
 
-Choose your dump, wait a few minutes and save `PortableKart.zip`. The dump stays on your device.
+Choose your dump, wait a few minutes and write the game straight to your PSP, or save it as a ZIP. The dump stays on your device.
 
 ## What you need
 
@@ -14,7 +14,7 @@ Choose your dump, wait a few minutes and save `PortableKart.zip`. The dump stays
 - A computer with a recent Chrome, Edge or Safari. Firefox works too but can take 20 minutes.
 - A PSP with custom firmware, or PPSSPP. The PSP-1000 is supported as an experiment, see below.
 
-Unzip the file and copy its `PSP` folder to the root of the memory card.
+Chrome and Edge on a computer write the game straight to a PSP connected by USB: press **Write to the PSP** and choose the memory card, or the PSP Go's own storage. In other browsers save the ZIP, unzip it and copy its `PSP` folder there. Your saves and settings stay.
 
 ## What works
 
@@ -23,14 +23,14 @@ Unzip the file and copy its `PSP` folder to the root of the memory card.
 - Music and sound effects
 - Saves
 - Balloon Battle's microphone: blow into the PSP-3000's or the PSP Go's, or hold SELECT
-- Multiplayer in PPSSPP, nearby (ad hoc) and online through a lobby server. On a real PSP it doesn't connect yet, see below. The [server](server/README.md) is here, so anyone can run one.
+- Multiplayer for up to eight, online through a lobby server or nearby (ad hoc). Your own kart answers at once however far away the others are. The [server](server/README.md) is here, so anyone can run one.
 
 ## Known issues
 
-- Tested on a PSP Go and in PPSSPP.
-- Online multiplayer doesn't connect on a real PSP yet: the game stays at CONNECTING TO THE SERVER. Press ○ to leave. Nearby multiplayer has not been tried on real consoles, and multiplayer has not been played in this version.
+- Tested on a PSP Go and in PPSSPP. PSP-2000 and PSP-3000 have not been tried yet.
+- Online races have been played on a real PSP Go, by up to three at once (the others: PPSSPP on a Nintendo Switch and a copy of the game on a computer). Races of eight have been tested only in PPSSPP and with copies on a computer.
+- Online battles still wait for every console, so the steering gets slower the further away the others are. They and nearby multiplayer have not been tried on real consoles.
 - The PSP-1000 has half the memory of the later models. The game fits into it, with plainer HUD lettering, but this has been tested only in PPSSPP set to PSP-1000.
-- On a PSP Go without a memory card, the game can stop for about 30 seconds while it reads from the internal storage. With the game on a memory card this did not happen.
 
 Report problems in [Issues](https://github.com/Memetrix/portablekart/issues) with your console or PPSSPP version and what happened. Please don't post, ask for or link to dumps or finished builds: a finished build contains the game.
 
