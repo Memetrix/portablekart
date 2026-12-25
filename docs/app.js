@@ -74,7 +74,8 @@
       files = await mine.run(rom);
       const total = performance.now() - started;
       split();
-      url = URL.createObjectURL(zip(files.map(([name, data]) => [HOME.join('/') + '/' + name, data])));
+      // The folder has its own entry: PPSSPP before 1.20 makes the wrong folder without it and reports "Storage full".
+      url = URL.createObjectURL(zip([[HOME.join('/') + '/', new Uint8Array(0)], ...files.map(([name, data]) => [HOME.join('/') + '/' + name, data])]));
       save.href = url; save.download = 'PortableKart.zip'; save.hidden = false; put.hidden = !window.showDirectoryPicker; save.className = put.hidden ? 'tape' : 'plain';
       row('Total', stamp(total)).className = 'sum';
       status.textContent = 'Built in ' + stamp(total).slice(0, -2);
