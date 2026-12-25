@@ -4,6 +4,12 @@
   const STAGES = ['Get the tools', 'Translate', 'Compile', 'Link and check'];
   let builder = null, files = null, putting = false, url = null, clock = 0, started = 0, stage = -1, from = 0;
 
+  // The screen stays on during a build: a phone that locks itself stops the page.
+  let awake = null;
+  function stayAwake() { if (builder && navigator.wakeLock && !document.hidden) navigator.wakeLock.request('screen').then(l => { if (builder) awake = l; else l.release(); }, () => {}); }
+  function maySleep() { if (awake) awake.release().catch(() => {}); awake = null; }
+  document.addEventListener('visibilitychange', stayAwake);
+
   const pad = (n, k) => String(n).padStart(k, '0');
   const stamp = ms => Math.floor(ms / 60000) + ':' + pad(Math.floor(ms / 1000) % 60, 2) + '.' + pad(Math.floor(ms % 1000), 3);
 
@@ -13,7 +19,7 @@
     $('title').textContent = title; $('text').textContent = text; $('verdict').src = 'art/stamp-' + verdict + '.webp';
     result.hidden = false; screen.classList.remove('hit'); void screen.offsetWidth; screen.classList.add('hit'); state('end');
   }
-  function idle() { builder = null; clearInterval(clock); input.disabled = false; input.value = ''; cancel.hidden = true; progress.hidden = true; $('down').hidden = false; }
+  function idle() { builder = null; maySleep(); clearInterval(clock); input.disabled = false; input.value = ''; cancel.hidden = true; progress.hidden = true; $('down').hidden = false; }
   function clear() { result.hidden = true; save.hidden = put.hidden = true; files = null; $('times').tBodies[0].replaceChildren(); if (url) URL.revokeObjectURL(url); url = null; }
   function menu(text) { clear(); state('menu'); status.textContent = text; }
   function refuse(title, text) { $('times').tBodies[0].replaceChildren(); status.textContent = 'Nothing was built.'; show(title, text, 'denied'); }
@@ -58,6 +64,7 @@
     builder = new Builder(report);
     const mine = builder;
     started = performance.now(); stage = -1;
+    stayAwake();
     for (const name of STAGES) row(name, '');
     state('work');
     cancel.hidden = false; progress.hidden = false; $('down').hidden = true;
