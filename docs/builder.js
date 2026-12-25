@@ -86,7 +86,9 @@ class Builder {
     const all = units.reduce((s, n) => s + weight(n), 0);
     const cores = navigator.hardwareConcurrency || 4;
     const memory = navigator.deviceMemory || 8;
-    const lanes = Math.max(1, Math.min(memory <= 4 ? 2 : 6, cores - 1, queue.length));
+    // (a phone or tablet closes a page that takes too much memory, and one file can take 800 MB: one at a time there)
+    const hand = /iPhone|iPad|Android/.test(navigator.userAgent) || /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
+    const lanes = Math.max(1, Math.min(hand ? 1 : memory <= 4 ? 2 : 6, cores - 1, queue.length));
     const headers = Object.fromEntries(Object.entries(kit).filter(([k]) => /^(gi|si|gen_h)\//.test(k)));
     headers['gen/funcs.h'] = gen['funcs.h'];
     const objects = {};
