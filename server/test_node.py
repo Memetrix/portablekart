@@ -109,6 +109,15 @@ def main():
                 break
         assert ratings[idb] > 1500 > ratings[ida], f"ratings {ratings}"
         print("node ok: room BADG, relay, ping, race counted:", ratings)
+        # quick match keeps the game's versions (the first key byte's high half) apart
+        rooms = []
+        for game in (0, 1, 1, 0, 2):
+            q = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            hello(q, addr, 0, os.urandom(16), "QUICK", 1, [game << 4, 0, 0, 0])
+            rooms.append((game, bytes(recv(q, 0x81)[4:8]), q))
+        assert rooms[0][1] == rooms[3][1] and rooms[1][1] == rooms[2][1], "equal versions meet"
+        assert len({r[1] for r in rooms}) == 3, "different versions do not"
+        print("versions ok: 0, 1 and 2 each in a room of their own")
     finally:
         if proc:
             proc.kill()

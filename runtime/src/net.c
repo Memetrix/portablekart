@@ -45,16 +45,31 @@ void net_mac(u8 mac[6]) {
     mac[3] = (u8)(id >> 16), mac[4] = (u8)(id >> 8), mac[5] = (u8)id;
 }
 
+/* the player's name, UTF-16: the one in the game's save (NAME & EMBLEM changes it; the races show it), the
+ * console's nickname while there is none (the lobby kept the old name: the player, 24.12.2026) */
+void net_own_name(u8 out[20]) {
+    extern const u8 *arm7_user_settings(void);
+    memcpy(out, arm7_user_settings() + 6, 20);
+    u32 sv = rd32(0x0217A9E8u), sb = (sv >> 22) == 8 ? rd32(sv) : 0;
+    if ((sb >> 22) != 8 || !rd16(sb + 0x0C)) return;
+    int end = 0;
+    for (u32 i = 0; i < 10; i++) {
+        u32 c = end ? 0 : rd16(sb + 0x0C + 2 * i);
+        if (!c) end = 1;
+        out[2 * i] = (u8)c, out[2 * i + 1] = (u8)(c >> 8);
+    }
+}
+
 static void hello(void) {
     u8 p[4 + 45];
     hdr(p, C_HELLO);
     put32(p + 4, net_console_id());
     memcpy(p + 8, secret, 16);
     memset(p + 24, 0, 20);
-    extern const u8 *arm7_user_settings(void);
-    memcpy(p + 24, arm7_user_settings() + 6, 20); /* the console's nickname, UTF-16 */
+    net_own_name(p + 24);
     p[44] = (u8)g_net_room.want;
     memcpy(p + 45, g_net_room.want_key, 4);
+    p[45] = (u8)((p[45] & 15) | NET_GAME << 4); /* (a node that does not know of it takes the low half only) */
     plat_net_send(p, sizeof p);
     last_hello = g_frame;
 }
@@ -151,7 +166,14 @@ void net_poll(void) {
                 wm_air_frame(get32(p + 4), p + 12, n - 12);
             break;
         case N_PONG:
-            if (n >= 8) g_net_room.rtt_ms = (u32)(plat_time_us() / 1000) - get32(p + 4);
+            if (n >= 8) { /* the least of the last four: one slow answer is not the link */
+                static u32 last[4], k;
+                last[k++ & 3] = (u32)(plat_time_us() / 1000) - get32(p + 4);
+                u32 m = last[0];
+                for (u32 i = 1; i < 4 && i < k; i++)
+                    if (last[i] < m) m = last[i];
+                g_net_room.rtt_ms = m;
+            }
             break;
         case N_ROSTER:
             if (n >= 5) {

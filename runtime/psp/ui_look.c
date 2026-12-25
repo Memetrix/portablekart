@@ -1149,6 +1149,7 @@ typedef struct {
 /* footer: prompts right to left from x 470 */
 static int ui_swap; /* the player chose ○ to confirm: the prompts swap their glyphs */
 static int footer_card; /* 1: a confirm card is up this frame, its footer is the only one (L10) */
+static int footer_leave; /* the menus of a group: START leaves it (ui.c leave_keys), said at the strip's left */
 static void footer(const Prompt *p, int n) {
     if (footer_card == 1) return; /* the screen's own footer under the card's */
     /* the game's return strip: light grey under a black and a white line, its red return arrow at the left */
@@ -1157,6 +1158,11 @@ static void footer(const Prompt *p, int n) {
     rect(0, 254, 480, 2, C_WHT);
     rect(0, 256, 480, 16, C_STRIP);
     skin_draw(arrow, 6, 255, 25.5f, 15.75f);
+    if (footer_leave) { /* (arrows_hint's words start at 40: this goes after them) */
+        const float lx = 124;
+        button(lx, 264, B_START);
+        text_raw(lx + 4 + button_w(B_START), (float)(int)(264 - text_cap_h(1) / 2 + 0.5f), 1, "LEAVE", C_DEEP);
+    }
     float x = 470;
     for (int i = n - 1; i >= 0; i--) {
         x -= text_w(p[i].label, 1);

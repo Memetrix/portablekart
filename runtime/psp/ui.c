@@ -1657,10 +1657,13 @@ static void screen_vs_rules(int battle) {
 /* the wireless game select (menu screen 14 on the multiplayer path): VS, balloon battle, shine
  * runners, the cursor where the battle select keeps it */
 int wm_session_active(void);
+int wm_is_host(void);
 static void screen_mp_game(void) {
     u32 o = select_obj(0x02174E3C);
     int cur = o ? (int)rd16(o + 0x44) : -1;
     static const char *const name[3] = {"VS", "BALLOON BATTLE", "SHINE RUNNERS"};
+    static const Prompt p_guest[] = {{B_CIRCLE, "LEAVE"}};
+    const int guest = !wm_is_host();
     static const char *const sub[3] = {"RACE EACH OTHER", "POP THE RIVALS' BALLOONS", "HOLD THE MOST SHINES"};
     header("MULTIPLAYER", "SELECT GAME");
     /* the game's own bars (VS from the mode bars, the two battles from the battle screen's), what the
@@ -1673,8 +1676,9 @@ static void screen_mp_game(void) {
             info_box(10, 44, 206, 104);
             text(113, 58, 2, name[cur], C_YEL, AL_CENTER, 1);
             text(113, 88, 1, sub[cur], C_WHT, AL_CENTER, 0);
+            if (guest) text(113, 122, 1, "THE HOST CHOOSES", C_YEL, AL_CENTER, 0);
         }
-        footer(pr_select_back, 2);
+        guest ? footer(p_guest, 1) : footer(pr_select_back, 2);
         return;
     }
     for (int i = 0; i < 3; i++) {
@@ -1684,7 +1688,7 @@ static void screen_mp_game(void) {
         text_fit(126, y + 8, 2, name[i], on ? C_YEL : C_WHT, AL_LEFT, 1, 228);
         text_fit(126, y + 32, 1, sub[i], C_DIM, AL_LEFT, 0, 228);
     }
-    footer(pr_select_back, 2);
+    guest ? footer(p_guest, 1) : footer(pr_select_back, 2);
 }
 
 static void screen_battle_mode(void) {
@@ -2444,6 +2448,37 @@ static void map_items_load(void) {
     for (int i = 0; ncer && ncgr && nclr && i < 6; i++) sprite_from_data(&map_items[i], ncer, n1, ncgr, n2, nclr, n3, cell[i]);
     free(a.data), free(b.data);
 }
+/* A network race has people only: as many racers as consoles, in the same order on each, so the player is not
+ * racer 0 on a console that joined (race setup +0x62). The slots past them hold place values and stale karts,
+ * which showed as six CPU racers that were nowhere (24.12.2026). Kept while the race's scene is up: the results
+ * come after the exchange has ended. */
+static int net_n;
+static int net_race(void) {
+    int sc = ui_scene(), w = sc == 2 ? wm_racers() : 0;
+    if (sc != 2 && sc != 10) net_n = 0; /* (10: a set's or cup's result) */
+    else if (w > net_n) net_n = w;
+    return net_n;
+}
+static int race_place(u32 res, int i) {
+    int p = wfc_place(i);
+    return p ? p : rd16(res + 0x50 + (u32)i * 0x8C) & 15;
+}
+static int my_racer(void) {
+    u32 c = rd32(0x021759A0u);
+    int m = net_race() && is_ram_ptr(c) ? (s8)rd8(c + 0x62) : 0;
+    return m >= 0 && m < 8 ? m : 0;
+}
+/* the people only, in an order of all eight; how many */
+static int only_people(int *order, int n) {
+    int k = 0;
+    if (!net_race()) return n;
+    for (int i = 0; i < n; i++)
+        if (order[i] < net_n) order[k++] = order[i];
+    return k;
+}
+/* how many racers there are to show, from what the place values say */
+static int racers_shown(int n) { return last_mode == 1 || last_mode == 4 ? 1 : net_race() && n > net_n ? net_n : n; }
+
 static u32 item_pool(int kind, u32 *n);
 /* the i-th live item object of every pool: its kind and course position (x, z); 0 past the last */
 /* the items on the map, gathered once a frame (each lookup walked the pools from the start: 64
@@ -2980,13 +3015,13 @@ void ui_places_prepare(void) {
     if (!is_ram_ptr(res) || !is_ram_ptr(karts) || !is_ram_ptr(cfg)) return;
     int place[8], n = 0;
     for (int i = 0; i < 8; i++) {
-        place[i] = rd16(res + 0x50 + (u32)i * 0x8C) & 15;
+        place[i] = race_place(res, i);
         if (place[i] >= 1 && place[i] <= 8) n = i + 1;
     }
-    if (last_mode == 1 || last_mode == 4) n = 1;
+    n = racers_shown(n);
     if (!(n > 1 && cfg_hud() == 0 && cfg_places() && last_mode != 3)) return;
     places_on = 1;
-    places_column(cfg, place, n, 0);
+    places_column(cfg, place, n, my_racer());
 }
 
 void ui_race_hud(float rcx, float rcy, float rr) {
@@ -2999,13 +3034,13 @@ void ui_race_hud(float rcx, float rcy, float rr) {
     sceGuDisable(GU_DEPTH_TEST);
     int place[8], n = 0;
     for (int i = 0; i < 8; i++) {
-        place[i] = rd16(res + 0x50 + (u32)i * 0x8C) & 15;
+        place[i] = race_place(res, i);
         if (place[i] >= 1 && place[i] <= 8) n = i + 1;
     }
     /* time trials and missions race alone: the empty CPU slots keep place values, so only the
      * player counts there (audit T1) */
-    if (last_mode == 1 || last_mode == 4) n = 1;
-    const int me = 0; /* the player's racer */
+    n = racers_shown(n);
+    const int me = my_racer();
     give_red(place, n); /* test runs only (its switch file) */
     win_cup_tick();
     for (int i = 0; i < 8; i++) race_char_seen[i] = (signed char)racer_char(cfg, i);
@@ -3013,7 +3048,7 @@ void ui_race_hud(float rcx, float rcy, float rr) {
     float m[4];
     if (ui_radar_mode() == 0 && is_ram_ptr(mp) && radar_map_matrix(m)) {
         float px, pz, k = rr / RADAR_VIEW_R;
-        map_pos(mp, karts, &px, &pz);
+        map_pos(mp, karts + (u32)me * 0x5A8, &px, &pz);
         { /* the items on the course, under the heads, as on the DS map */
             int kind;
             float ix, iz;
@@ -3144,7 +3179,7 @@ void ui_race_hud(float rcx, float rcy, float rr) {
     /* the speedometer (settings: off by default): the kart's speed (karts + 0x2A8, 20.12 units a
      * frame) shown as km/h at 20 per unit a frame (a scale, the game has none: about 80 at 50cc) */
     if (cfg_speedo() && last_mode != 3 && !race_over()) {
-        s32 v = (s32)rd32(karts + 0x2A8);
+        s32 v = (s32)rd32(karts + (u32)me * 0x5A8 + 0x2A8);
         if (v < 0) v = -v;
         char sp[16];
         snprintf(sp, sizeof sp, "%d KM/H", (int)((v * 20 + 2048) >> 12));
@@ -3154,7 +3189,7 @@ void ui_race_hud(float rcx, float rcy, float rr) {
         brand_text = 0;
     }
     if (cfg_boost() && last_mode != 3 && !race_over()) { /* the mini-turbo's charge, above the speedometer's place */
-        int st = (int)rd32(karts + 0x2FC);
+        int st = (int)rd32(karts + (u32)me * 0x5A8 + 0x2FC);
         boost_meter(12, cfg_speedo() ? 184 : 196, st < 0 ? 0 : st > 3 ? 3 : st);
     }
     /* race time under the lap counter (not in the clean preset, not in battle: the DS shows none there,
@@ -3338,22 +3373,23 @@ static void screen_pause(void (*draw3d)(const Place *)) {
         u32 karts = rd32(KARTS);
         int place[8], n = 0;
         for (int i = 0; i < 8; i++) {
-            place[i] = rd16(res + 0x50 + (u32)i * 0x8C) & 15;
+            place[i] = race_place(res, i);
             if (place[i] >= 1 && place[i] <= 8) n = i + 1;
         }
-        if (last_mode == 1 || last_mode == 4) n = 1; /* time trials, missions: the player alone (T1) */
-        if (is_ram_ptr(karts)) map_plate = 1, track_map_at(karts, cfg, place, n, 0, 192, 66, 116, 166), map_plate = 0;
+        n = racers_shown(n); /* time trials, missions: the player alone (T1) */
+        const int me = my_racer();
+        if (is_ram_ptr(karts)) map_plate = 1, track_map_at(karts, cfg, place, n, me, 192, 66, 116, 166), map_plate = 0;
         for (int i = 0; i < n; i++) {
-            int pl = rd16(res + 0x50 + (u32)i * 0x8C) & 15;
+            int pl = race_place(res, i);
             if (pl < 1 || pl > 8) continue;
             int ch = racer_char(cfg, i);
             float y = 66 + (pl - 1) * 21;
-            if (i == 0) tile(316, y - 3, 144, 21, 1); /* the player: the game's lit bar, as the menus light a row */
+            if (i == me) tile(316, y - 3, 144, 21, 1); /* the player: the game's lit bar, as the menus light a row */
             char n[4];
             snprintf(n, sizeof n, "%d", pl);
-            if (!big_number(328, y, 14, n, i == 0 ? C_YEL : C_WHT, C_DEEP, AL_CENTER)) text(328, y + 1, 2, n, i == 0 ? C_YEL : C_WHT, AL_CENTER, 0);
+            if (!big_number(328, y, 14, n, i == me ? C_YEL : C_WHT, C_DEEP, AL_CENTER)) text(328, y + 1, 2, n, i == me ? C_YEL : C_WHT, AL_CENTER, 0);
             small_face(350, y + 7, 7, ch, 0);
-            text(362, y + 1, 1, ch >= 0 ? (ch == 1 ? "D. KONG" : char_name[ch]) : "", i == 0 ? C_YEL : C_WHT, AL_LEFT, 0); /* level with the digit */
+            text(362, y + 1, 1, ch >= 0 ? (ch == 1 ? "D. KONG" : char_name[ch]) : "", i == me ? C_YEL : C_WHT, AL_LEFT, 0); /* level with the digit */
         }
     }
 pause_footer:;
@@ -3424,12 +3460,13 @@ static void screen_results(void (*draw3d)(const Place *)) {
     int r = gp_race_index();
     int standings = r >= 0 && g_frame - over_since > 240;
     header(standings ? "CUP STANDINGS" : "RACE RESULTS", r >= 0 ? (r == 0 ? "RACE 1 OF 4" : r == 1 ? "RACE 2 OF 4" : r == 2 ? "RACE 3 OF 4" : "RACE 4 OF 4") : 0);
-    int myp = rd16(res + 0x50) & 15;
+    const int mine = my_racer();
+    int myp = race_place(res, mine);
     static const char *const suf[9] = {"", "ST", "ND", "RD", "TH", "TH", "TH", "TH", "TH"};
     char t[24];
     snprintf(t, sizeof t, "%d%s", myp, myp >= 1 && myp <= 8 ? suf[myp] : "");
     text(102, 80, 3, t, C_YEL, AL_CENTER, 1);
-    int me_ch = racer_char(cfg, 0);
+    int me_ch = racer_char(cfg, mine);
     if (me_ch >= 0) {
         faces_load();
         if ((*face_of(me_ch)).tex) sprite_draw(&(*face_of(me_ch)), 70, 118, 64, 64); /* the face at 2x, crisp */
@@ -3528,8 +3565,8 @@ static void screen_results(void (*draw3d)(const Place *)) {
     int order[8], n = 0;
     for (int p = 1; p <= 8; p++)
         for (int i = 0; i < 8; i++) {
-            int pl = rd16(res + 0x50 + (u32)i * 0x8C) & 15;
-            if (pl == p) order[n++] = i;
+            int pl = race_place(res, i);
+            if (pl == p && !(net_race() && i >= net_n)) order[n++] = i;
         }
     if (standings) /* by total, highest first; ties keep the race order */
         for (int a1 = 1; a1 < n; a1++)
@@ -3542,7 +3579,7 @@ static void screen_results(void (*draw3d)(const Place *)) {
         int i = order[row];
         u32 rec = res + 0x14 + (u32)i * 0x8C;
         float y = 44 + row * 25;
-        int me = i == 0;
+        int me = i == mine;
         tile(214, y, 252, 22, me); /* the game's bar, lit for the player */
         snprintf(t, sizeof t, "%d", row + 1);
         if (!big_number(228, y + 3, 16, t, row < 3 ? C_YEL : C_WHT, C_DEEP, AL_CENTER)) text(228, y + 4, 2, t, row < 3 ? C_YEL : C_WHT, AL_CENTER, 1); /* the place, bold and as tall as the bar allows */
@@ -3571,7 +3608,7 @@ static void screen_results(void (*draw3d)(const Place *)) {
 #define RESULTS_LIST 0x0217B3C0u
 static int results_list(int order[8], u32 *pts) {
     u32 o = rd32(RESULTS_LIST);
-    if (!is_ram_ptr(o)) return 0;
+    if (!is_ram_ptr(o) || wfc_place(0)) return 0; /* (an internet race: by the places all consoles have) */
     int seen = 0;
     for (int i = 0; i < 8; i++) {
         u32 v = rd32(o + 0x40 + (u32)i * 4);
@@ -3584,9 +3621,14 @@ static int results_list(int order[8], u32 *pts) {
 
 /* the player's name as the race has it: racer 0's name pointer in the race setup (+0x68 + 0x20,
  * UTF-16; the profile's name, set in NAME & EMBLEM: *(*0x0217A9E8) + 0x0C when there is none) */
-static void player_name(char *out, int n) {
-    u32 cfg = rd32(RACE_CFG), sv = rd32(0x0217A9E8);
-    u32 sb = is_ram_ptr(cfg) && is_ram_ptr(rd32(cfg + 0x68 + 0x20)) ? rd32(cfg + 0x68 + 0x20)
+static void racer_name(int racer, char *out, int n) {
+    const char *known = wfc_name(racer);
+    if (known) {
+        snprintf(out, (size_t)n, "%s", known);
+        return;
+    }
+    u32 cfg = rd32(RACE_CFG), sv = rd32(0x0217A9E8), at = 0x68 + 0x20 + (u32)racer * 48;
+    u32 sb = is_ram_ptr(cfg) && is_ram_ptr(rd32(cfg + at)) ? rd32(cfg + at)
              : is_ram_ptr(sv) && is_ram_ptr(rd32(sv)) ? rd32(sv) + 0x0C : 0;
     int k = 0;
     for (; is_ram_ptr(sb) && k < 10 && k < n - 1; k++) {
@@ -3596,6 +3638,7 @@ static void player_name(char *out, int n) {
     }
     out[k] = 0;
 }
+static void player_name(char *out, int n) { racer_name(my_racer(), out, n); }
 
 /* VS after the finish, until its menu (NEXT COURSE, QUIT) is up: the finishing order with the
  * points this race gave (the cup state's records, as in a Grand Prix: per racer
@@ -3616,13 +3659,14 @@ static void vs_results_panel(void) {
             if (rd8(g + (u32)(rr * 8 + i) * 10 + 2)) r = rr;
     rect(0, 34, 480, 218, 0xB0100804);
     char t[24];
-    int myp = rd16(res + 0x50) & 15;
+    const int mine = my_racer();
+    int myp = race_place(res, mine);
     static const char *const suf[9] = {"", "ST", "ND", "RD", "TH", "TH", "TH", "TH", "TH"};
     info_box(12, 44, 180, 196);
     text(102, 54, 1.5f, "RESULTS", C_YEL, AL_CENTER, 1); /* the game's own title */
     snprintf(t, sizeof t, "%d%s", myp, myp >= 1 && myp <= 8 ? suf[myp] : "");
     text(102, 84, 3, t, C_YEL, AL_CENTER, 1);
-    int me_ch = racer_char(cfg, 0);
+    int me_ch = racer_char(cfg, mine);
     if (me_ch >= 0) {
         faces_load();
         if ((*face_of(me_ch)).tex) sprite_draw(&(*face_of(me_ch)), 70, 124, 64, 64);
@@ -3637,11 +3681,12 @@ static void vs_results_panel(void) {
     else
         for (int p = 1; p <= 8; p++)
             for (int i = 0; i < 8; i++)
-                if ((rd16(res + 0x50 + (u32)i * 0x8C) & 15) == p) order[n++] = i;
+                if ((race_place(res, i)) == p) order[n++] = i;
+    n = only_people(order, n);
     for (int i = 0; r >= 0 && i < 8; i++) /* a set of races: some total beyond this race's points */
         set |= rd16(g + (u32)(r * 8 + i) * 10) != rd8(g + (u32)(r * 8 + i) * 10 + 4);
     for (int row = 0; row < n; row++) {
-        int i = order[row], me_row = i == 0;
+        int i = order[row], me_row = i == mine;
         u32 rec = res + 0x14 + (u32)i * 0x8C;
         float y = 46 + row * 25;
         tile(210, y, 256, 22, me_row); /* the game's bar, lit for the player (as the race results) */
@@ -3652,6 +3697,7 @@ static void vs_results_panel(void) {
         /* a CPU as the game's results name it: the menus' "CPU" (common BMG 114) and its racer number */
         char cpu[16];
         snprintf(cpu, sizeof cpu, "%s%d", bmg_text(&common_bmg, 114, t, sizeof t), i);
+        if (net_race()) racer_name(i, cpu, sizeof cpu); /* the people by their names */
         const char *nm = me_row ? me : cpu;
         text_fit(262, y + 7, 1, nm, me_row ? C_YEL : C_WHT, AL_LEFT, 0, 88);
         /* no times: the DS's VS RESULTS has places and points only. When the player finishes the
@@ -3696,8 +3742,8 @@ static void battle_results_panel(u32 since) {
             /* this battle's order is the results object's places (+0x50 per racer, as a race's); the
              * records' place is the standing by points (a tie by this battle), the TOTAL POINTS order */
             u32 res = rd32(RESULTS);
-            int px = is_ram_ptr(res) ? rd16(res + 0x50 + (u32)order[b1] * 0x8C) & 15 : 0;
-            int py = is_ram_ptr(res) ? rd16(res + 0x50 + (u32)order[b1 - 1] * 0x8C) & 15 : 0;
+            int px = is_ram_ptr(res) ? race_place(res, order[b1]) : 0;
+            int py = is_ram_ptr(res) ? race_place(res, order[b1 - 1]) : 0;
             int before = total ? rd8(x + 2) < rd8(y + 2) : px < py;
             if (before) { int t2 = order[b1]; order[b1] = order[b1 - 1], order[b1 - 1] = t2; }
             else break;
@@ -3706,26 +3752,28 @@ static void battle_results_panel(u32 since) {
     char t[48], nm[24], me[16];
     player_name(me, sizeof me);
     u32 res0 = rd32(RESULTS);
-    int myp = is_ram_ptr(res0) ? rd16(res0 + 0x50) & 15 : 0;
+    const int mine = my_racer();
+    int myp = is_ram_ptr(res0) ? race_place(res0, mine) : 0;
     {
         int lo[8];
         u32 lp;
         if (results_list(lo, &lp))
             for (int i = 0; i < 8; i++)
-                if (lo[i] == 0) myp = i + 1; /* the player's line in the game's list */
+                if (lo[i] == mine) myp = i + 1; /* the player's line in the game's list */
     }
     info_box(12, 44, 180, 196);
     text(102, 54, 1.5f, total ? "TOTAL POINTS" : "RESULTS", C_YEL, AL_CENTER, 1); /* the game's titles */
     text(102, 82, 2.5f, myp == 1 ? "YOU WIN" : "YOU LOSE", myp == 1 ? C_YEL : C_WHT, AL_CENTER, 1);
-    int me_ch = racer_char(cfg, 0);
+    int me_ch = racer_char(cfg, mine);
     if (me_ch >= 0) {
         faces_load();
         if ((*face_of(me_ch)).tex) sprite_draw(&(*face_of(me_ch)), 70, 120, 64, 64);
     }
     text_fit(102, 202, 1.5f, me, C_WHT, AL_CENTER, 1, 160);
     info_box(204, 40, 268, 206);
-    for (int row = 0; row < 8; row++) {
-        int i = order[row], me_row = i == 0;
+    const int rows_n = only_people(order, 8);
+    for (int row = 0; row < rows_n; row++) {
+        int i = order[row], me_row = i == mine;
         u32 e = g + (u32)(r * 8 + i) * 10;
         float y = 46 + row * 25;
         tile(210, y, 256, 22, me_row); /* the game's bar, lit for the player (as the race results) */
@@ -3734,6 +3782,7 @@ static void battle_results_panel(u32 since) {
         small_face(248, y + 11, 8, racer_char(cfg, i), 0);
         if (me_row) snprintf(nm, sizeof nm, "%s", me);
         else snprintf(nm, sizeof nm, "%s%d", bmg_text(&common_bmg, 114, t, sizeof t), i);
+        if (!me_row && net_race()) racer_name(i, nm, sizeof nm); /* the people by their names */
         text_fit(262, y + 7, 1, nm, me_row ? C_YEL : C_WHT, AL_LEFT, 0, 140);
         snprintf(t, sizeof t, "%u", rd8(e + 5));
         text(458, y + 6, 1.5f, t, C_WHT, AL_RIGHT, 0);
@@ -3767,13 +3816,15 @@ static void screen_vs_set_result(void) {
             if (tx > ty || (tx == ty && rd8(x + 2) < rd8(y + 2))) { int t2 = order[b1]; order[b1] = order[b1 - 1], order[b1 - 1] = t2; }
             else break;
         }
+    const int mine = my_racer(), rows_n = only_people(order, 8);
     char me[16], t[48], nm[24];
     player_name(me, sizeof me);
     stage();
     int won = order[0] == 0;
     text(102, 56, 3, won ? "VICTORY" : "DEFEAT", won ? C_YEL : C_WHT, AL_CENTER, 1);
     text_fit(102, 100, 1, bmg_text(&common_bmg, 122, t, sizeof t), C_DIM, AL_CENTER, 0, 170);
-    if (order[0] == 0) snprintf(nm, sizeof nm, "%s", me);
+    if (order[0] == mine) snprintf(nm, sizeof nm, "%s", me);
+    else if (net_race()) racer_name(order[0], nm, sizeof nm); /* the people by their names */
     else snprintf(nm, sizeof nm, "%s%d", bmg_text(&common_bmg, 114, t, sizeof t), order[0]);
     text_fit(102, 116, 2, nm, C_YEL, AL_CENTER, 1, 170);
     int wch = racer_char(cfg, order[0]);
@@ -3781,23 +3832,24 @@ static void screen_vs_set_result(void) {
         faces_load();
         if (faces[wch].tex) sprite_draw(&faces[wch], 70, 144, 64, 64);
     }
-    for (int row = 0; row < 8; row++) {
-        int i = order[row], me_row = i == 0;
+    for (int row = 0; row < rows_n; row++) {
+        int i = order[row], me_row = i == mine;
         float y = 44 + row * 25;
         tile(214, y, 252, 22, me_row); /* the game's bar, lit for the player (as the race results) */
         /* the place as the game's end screen numbers it: tied points share one (all on 0 after a
          * one-win battle set read 2) */
         u32 ei = g + (u32)(r * 8 + i) * 10;
-        int mine = bt ? rd8(ei + 5) : rd16(ei), rank = 1;
+        int pts = bt ? rd8(ei + 5) : rd16(ei), rank = 1;
         for (int k = 0; k < 8; k++) {
             u32 ek = g + (u32)(r * 8 + k) * 10;
-            rank += (bt ? rd8(ek + 5) : rd16(ek)) > mine;
+            rank += (bt ? rd8(ek + 5) : rd16(ek)) > pts;
         }
         snprintf(t, sizeof t, "%d", rank);
         if (!big_number(228, y + 3, 16, t, rank <= 3 ? C_YEL : C_WHT, C_DEEP, AL_CENTER)) text(228, y + 4, 2, t, rank <= 3 ? C_YEL : C_WHT, AL_CENTER, 1);
         small_face(252, y + 11, 8, racer_char(cfg, i), 0);
         if (me_row) snprintf(nm, sizeof nm, "%s", me);
         else snprintf(nm, sizeof nm, "%s%d", bmg_text(&common_bmg, 114, t, sizeof t), i);
+        if (!me_row && net_race()) racer_name(i, nm, sizeof nm); /* the people by their names */
         text_fit(266, y + 7, 1, nm, me_row ? C_YEL : C_WHT, AL_LEFT, 0, 140);
         u32 e = g + (u32)(r * 8 + i) * 10;
         snprintf(t, sizeof t, "%u", bt ? rd8(e + 5) : rd16(e));
@@ -4091,6 +4143,7 @@ static u16 osk_desc[40], osk_in[12], osk_out[12];
 static SceUtilityOskData osk_data;
 static SceUtilityOskParams osk_params;
 static u32 osk_seq_at;
+static int osk_tries;
 static int osk_seq; /* 0 none, 1 OK (START, A), 2 CANCEL (START, right, A) */
 static void osk_ascii(u16 *d, const char *s, int n) {
     int i = 0;
@@ -4158,7 +4211,7 @@ static int osk_name_ok(const u16 *t) {
 static u32 osk_keys(int sc) {
     if (sc != 14) {
         if (osk_state == 4 || osk_state == 3) osk_state = 0;
-        osk_seq = osk_failed = osk_q_seen = osk_q_off = 0;
+        osk_seq = osk_failed = osk_q_seen = osk_q_off = osk_tries = 0;
         return 0xFFFFFFFFu;
     }
     if (osk_seq) { /* START (to OK), [right (to CANCEL)], A; never into the game's question: once it
@@ -4166,14 +4219,18 @@ static u32 osk_keys(int sc) {
         u32 t = g_frame - osk_seq_at;
         if (kb_question() && t >= 4) {
             plat_log("osk: question up at +%u, presses stop\n", t);
-            osk_seq = 0, osk_state = 4;
+            osk_seq = 0, osk_state = 4, osk_tries = 0;
             return 0;
         }
         if (t < 4) return 8;
         if (osk_seq == 2 && t >= 10 && t < 14) return 0x10;
         u32 a = osk_seq == 2 ? 20 : 8;
         if (t >= a && t < a + 4) return 1;
-        if (t > a + 20) osk_seq = 0, osk_state = 4;
+        if (t > a + 60) { /* the game took no notice (its keyboard still coming in: a menu walk, 24.12.2026, ended on
+                           * our empty screen for good): again, START finds OK from wherever its cursor is */
+            if (++osk_tries < 6) osk_seq_at = g_frame;
+            else osk_seq = 0, osk_state = 4, osk_failed = 1; /* the game's own keyboard, seen */
+        }
         return 0;
     }
     if (kb_question()) { /* the game's question or message: its own keys */
@@ -4189,6 +4246,13 @@ static u32 osk_keys(int sc) {
     }
     if (osk_state == 0 && osk_closing) return 0; /* the last one still shutting down */
     if (osk_state == 0) {
+#ifdef UI_MONKEY /* the system keyboard reads the real pad: here it is answered at once, a new name and CANCEL in turn */
+        static int turn;
+        memset(osk_in, 0, sizeof osk_in), memset(osk_out, 0, sizeof osk_out);
+        osk_data.result = turn++ & 1 ? PSP_UTILITY_OSK_RESULT_CANCELLED : PSP_UTILITY_OSK_RESULT_CHANGED;
+        osk_ascii(osk_out, turn & 2 ? "WALKER" : "RUNNER", 12), osk_state = 3;
+        return 0;
+#endif
         osk_open(osk_hint ? osk_hint : "NICKNAME, UP TO 10 LETTERS");
         osk_hint = 0;
         return 0;
@@ -4633,6 +4697,10 @@ static u32 press_hold(u32 k) {
     for (u32 i = 0; i < sizeof intro / sizeof intro[0] && deaf < 0; i++)
         if (intro[i].scr == scr) {
             u32 o = rd32(intro[i].global);
+            /* Options' scene also opens on NAME & EMBLEM (back from the paint screen or the keyboard): its EDIT
+             * or EMBLEM object is up then, not the list's, with the same idle state. Waiting for the list held
+             * every × and ○ there for 10 s (the player, 24.12.2026: ○ BACK did nothing after painting) */
+            if (scr == 1007 && !is_ram_ptr(o)) o = rd32(is_ram_ptr(rd32(0x021A9BDC)) ? 0x021A9BDC : 0x021A9BCC);
             deaf = !intro_done && (g_frame - since < 2 || !is_ram_ptr(o) || rd32(o + intro[i].off) != intro[i].idle);
             if (!deaf) intro_done = 1;
         }
@@ -4654,6 +4722,7 @@ static u32 press_hold(u32 k) {
         deaf = is_ram_ptr(o) && (rd32(o + 0x30) != rd32(o + 0x34) || rd32(o + 0x30) < 4);
     }
     if (!deaf || !held) deaf_from = g_frame;
+    if (deaf && g_frame - deaf_from == 90) plat_log("press held: %x on screen %d for 90 frames at %u\n", held, scr, g_frame);
     if (deaf && g_frame - deaf_from < (by_state ? 600u : 120u)) { /* (a slow load: the game's state, 10 s at most) */
         if (e & 1) xq += xq < (scr == 26 ? 2u : 1u); /* the ghost: × and × (the card's question) both kept */
         if (e & 2) {
@@ -4669,9 +4738,50 @@ static u32 press_hold(u32 k) {
     if (give_n) give_n--, k |= give;
     return k;
 }
+static int net_question_up(void);
+/* Every question of the game goes through two objects (its code: seven openers and one): the message box
+ * *0x0217D3D0 (+0 state, 2 up; +8 shown; +0x28 its buttons, 0 none) and the pair of buttons *0x0217D3D4 (+4 up,
+ * +8 shown). Both are drawn on the DS's bottom screen, which our screens cover, so one we have no card for would
+ * wait unseen. 0 none, 1 the pair, 2 the box with a button. */
+static int game_question(void) {
+    u32 c = rd32(0x0217D3D4), d = rd32(0x0217D3D0);
+    if (is_ram_ptr(c) && rd32(c + 4) == 1 && rd32(c + 8) == 1) return 1;
+    if (is_ram_ptr(d) && rd32(d) == 2 && rd32(d + 8) == 1 && rd32(d + 0x28) - 1 < 2) return 2;
+    return 0;
+}
+/* ...and this is such a one: up for a third of a second on a screen that neither shows nor answers it. The game's own
+ * screen is shown then, whole, and has the keys (hidden_question_draw) */
+static int seq_on, snd_saving;
+static int hidden_question(void) {
+    static u32 at, up;
+    static int last, res;
+    if (at == g_frame) return res;
+    int q = game_question(), sc = ui_scene(), scr = sc == 1 ? ui_menu_screen() : -1;
+    up = q && last == q && g_frame - at < 3 ? up + 1 : 0;
+    at = g_frame;
+    int shown = !q || sc == 0 || sc == 3 || sc == 6 || sc == 11 || sc == 14 || net_question_up() || seq_on || snd_saving || scr == 26
+                || (q == 1 && (cup_chosen || confirm_scr)); /* (START / BACK after a cup, a course, an arena, a mission: our card's) */
+    u32 eo = sc == 7 ? rd32(0x021A9BDC) : 0;
+    if (is_ram_ptr(eo) && rd32(eo) != 3) shown = 1; /* the EMBLEM screen's message */
+    if (q && q != last) plat_log("question %d on scene %d screen %d at frame %u%s\n", q, sc, scr, g_frame, shown ? "" : ": no card of ours");
+    last = q;
+    return res = !shown && up > 20;
+}
+static u32 leave_keys(u32 k);
 static u32 ui_filter_keys1(u32 k) {
     filter_in = k;
     k = press_hold(k);
+    { /* the group's question: its keys go to the game as they are, the screens' own under it get none */
+        static int was;
+        static u32 held;
+        int up = net_question_up() || hidden_question();
+        u32 lk = !up && ui_scene() != 2 ? leave_keys(k) : 0xFFFFFFFFu; /* START: our LEAVE THE GROUP? */
+        if (lk != 0xFFFFFFFFu) return was = 1, lk;
+        if (was && !up) held = k; /* the key that answered it means nothing to the screen under it */
+        was = up;
+        if (up) return k & 0xF3u; /* ×, ○, the d-pad */
+        held &= k, k &= ~held;
+    }
     k = shyguy_keys(k);
     k = random_course_keys(k);
     k = tt_retry_keys(k);
@@ -4697,60 +4807,90 @@ static u32 ui_filter_keys1(u32 k) {
     }
     return out;
 }
-/* Leaving an online race: the game itself has no pause in a wireless race, so START opens our card
- * "LEAVE THE RACE?"; × leaves (wm_leave_session: the others are told, everyone gets the game's
- * "Communication error", and × there goes back to the menus), ○ goes back to the race. While the
- * card is up the game gets no keys (the kart coasts, as when a player lets go). */
+/* Leaving a group: the game has no pause in a wireless race, and in the menus only the host is asked (○ on the
+ * game select: net_question_card), so START opens our card on every one of them, ○ too where the game has
+ * nothing on it; × leaves (wm_leave_session: the others are told, everyone gets the game's "Communication
+ * error"; the one who left is taken past it, the others have our card), ○ goes back. While the card is up the
+ * game gets no keys (the kart coasts, as when a player lets go). */
 int wm_session_active(void);
 void wm_leave_session(void);
+int wm_is_host(void);
 static int leave_card;
-static int online_race; /* this race is (or was, until its link ended) an online one */
+static int online_race; /* this race, or these menus, are (or were, until the link ended) a group's */
+static int self_left;   /* the player left it: the game's error is answered for them */
+static u32 link_lost_at; /* the last frame the group was there */
 static u32 leave_keys(u32 k) {
     static u32 prev;
+    static int leave_held; /* the ○ that closed the card is the item (or the brake) again: not until it is let go */
     u32 e = k & ~prev;
     prev = k;
-    if (ui_scene() != 2) online_race = 0;
-    else if (wm_session_active()) online_race = 1;
-    if (ui_scene() != 2 || !wm_session_active()) return leave_card = 0, 0xFFFFFFFFu; /* the results too */
+    int sc = ui_scene(), scr = sc == 1 ? ui_menu_screen() : -1;
+    if (sc != 1 && sc != 2) online_race = self_left = 0;
+    else if (wm_session_active()) online_race = 1, link_lost_at = g_frame;
+    if (self_left) { /* the game's error is a few frames away, then × for it */
+        leave_card = 0;
+        return !wm_session_active() && g_frame % 20 < 4 ? 1u : 0u;
+    }
+    if (!online_race || !wm_session_active()) {
+        leave_card = 0;
+        if (online_race && sc == 1) return k & 1u; /* (ui_link_ended_card) */
+        return 0xFFFFFFFFu;                        /* the results too */
+    }
+    if (leave_held && !(k & 0x202)) leave_held = 0;
+    if (!leave_card && leave_held) return sc == 2 ? k & ~0x202u : 0;
     if (!leave_card) {
-        if (!(e & 8)) return 0xFFFFFFFFu; /* START */
+        int o = (scr == 14 && !wm_is_host()) || scr == 5 || scr == 8 || scr == 15 || scr == 21;
+        if (!(e & 8) && !(o && (e & 2))) return 0xFFFFFFFFu; /* START */
         leave_card = 1;
         return 0;
     }
-    if (e & 2) leave_card = 0;                        /* ○: back to the race */
-    else if (e & 1) leave_card = 0, wm_leave_session(); /* ×: leave */
+    if (e & 2) leave_card = 0, leave_held = 1;                          /* ○: back */
+    else if (e & 1) leave_card = 0, self_left = 1, wm_leave_session(); /* ×: leave */
     return 0;
+}
+static void link_ended_box(const char *title) {
+    rect(0, 0, 480, 272, 0xB8200A05);
+    info_box(110, 76, 260, 110); /* the game's text window */
+    text(240, 96, 2, title, C_YEL, AL_CENTER, 1);
+    text_fit(240, 130, 1.5f, "THE CONNECTION ENDED:", C_WHT, AL_CENTER, 0, 240);
+    text_fit(240, 148, 1.5f, "A RACER LEFT OR WAS CUT OFF", C_WHT, AL_CENTER, 0, 240);
+    static const Prompt p[] = {{B_CROSS, "BACK TO THE MENU"}};
+    footer(p, 1);
 }
 /* an online race whose connection ended (a player left, a link fell silent): the game's own
  * "Communication error" message is up and waits for ×, which goes back to the menus */
 static void screen_link_ended(void (*draw3d)(const Place *)) {
     const Place race = {0, 0, 480.0f / 256.0f, 272.0f / 192.0f};
     draw3d(&race);
-    rect(0, 0, 480, 272, 0xB8200A05);
-    info_box(110, 76, 260, 110); /* the game's text window */
-    text(240, 96, 2, "RACE OVER", C_YEL, AL_CENTER, 1);
-    text_fit(240, 130, 1.5f, "THE CONNECTION ENDED:", C_WHT, AL_CENTER, 0, 240);
-    text_fit(240, 148, 1.5f, "A RACER LEFT OR WAS CUT OFF", C_WHT, AL_CENTER, 0, 240);
-    static const Prompt p[] = {{B_CROSS, "BACK TO THE MENU"}};
-    footer(p, 1);
+    link_ended_box("RACE OVER");
 }
 
-/* the card, over the race (main.c after the HUD) */
+/* the card, over the race (main.c after the HUD) and the menus */
 void ui_leave_card(void) {
     ui_init();
+    int left = wfc_ends_in();
+    if (left >= 0 && ui_scene() == 2 && !race_over()) {
+        char t[32];
+        snprintf(t, sizeof t, "RACE ENDS IN %d", left);
+        text(240, 38, 2, t, left <= 10 ? C_YEL : C_WHT, AL_CENTER, 1);
+    }
     if (!leave_card) {
         if (ui_scene() == 2 && wm_session_active()) /* online: how to leave, small, out of the way */
             text(240, race_over() ? 6 : 262, 1, race_over() ? "START: LEAVE THE GROUP" : "START: LEAVE THE RACE", 0xC0FFFFFF,
                  AL_CENTER, 1); /* after the finish the results' footer has the bottom */
         return;
     }
-    int over = race_over();
+    int over = ui_scene() != 2 || race_over();
     sceGuDisable(GU_DEPTH_TEST);
+    boxes_reset();
     rect(0, 0, 480, 272, 0xB0200A05);
     info_box(110, 76, 260, 110); /* the game's text window */
     text(240, 96, 2, over ? "LEAVE THE GROUP?" : "LEAVE THE RACE?", C_YEL, AL_CENTER, 1);
-    text_fit(240, 130, 1.5f, "THE OTHER RACERS GO BACK", C_WHT, AL_CENTER, 0, 240);
-    text_fit(240, 148, 1.5f, "TO THE MENU TOO", C_WHT, AL_CENTER, 0, 240);
+    int ends = wm_leave_ends();
+    static const char *const say[4][2] = {{"THE OTHERS GO ON", "WITHOUT YOU"}, {"YOUR RIVAL GOES BACK", "TO THE MENU TOO"},
+                                          {"THE OTHERS FINISH THE RACE,", "THEN THE GROUP ENDS"}, {"THE GROUP ENDS", "FOR THE OTHERS TOO"}};
+    text_fit(240, 130, 1.5f, say[ends & 3][0], C_WHT, AL_CENTER, 0, 240);
+    text_fit(240, 148, 1.5f, say[ends & 3][1], C_WHT, AL_CENTER, 0, 240);
     static const Prompt p[] = {{B_CROSS, "LEAVE"}, {B_CIRCLE, "BACK TO THE RACE"}}, q[] = {{B_CROSS, "LEAVE"}, {B_CIRCLE, "STAY"}};
     footer(over ? q : p, 2);
 }
@@ -4808,6 +4948,7 @@ static u32 tt_menu_keys(u32 k) {
     }
     return k & ~0x480u;
 }
+static int seq_on; /* our QUIT card's YES is walking the game's own question */
 static u32 ui_filter_keys2(u32 k) {
     {   /* VS, the cup screen after a race: the game's B opens its own question there (CONTINUE / QUIT THIS
          * GAME, on the DS's lower screen; unseen under our cup screen, it took the pad: the player's report
@@ -4815,7 +4956,6 @@ static u32 ui_filter_keys2(u32 k) {
          * answered for the player on YES: B, 40 frames for its dialog, down to QUIT THIS GAME, A (the
          * sequence checked on the host: it ends at SELECT MODE). */
         static u32 prev, seq_at, swallow;
-        static int seq_on;
         u32 edge = k & ~prev;
         prev = k;
         int qscr = ui_scene() == 1 ? ui_menu_screen() : -1; /* (the battle's arena screen after a match asks the same) */
@@ -4844,7 +4984,7 @@ static u32 ui_filter_keys2(u32 k) {
         }
     }
     k = tt_menu_keys(k);
-    {
+    if (ui_scene() == 2) { /* (the menus': ui_filter_keys1) */
         u32 lk = leave_keys(k);
         if (lk != 0xFFFFFFFFu) return lk;
     }
@@ -5425,6 +5565,7 @@ static void screen_lobby(const WmLobby *lb) {
     case LOBBY_CONNECTING: big = "CONNECTING", small = lb->mode == 3 ? "LOOKING AROUND" : "TO THE SERVER"; break;
     case LOBBY_FAILED:
         big = "NO CONNECTION", small = lb->mode == 3 ? "NO WIRELESS" : "CHECK THE WI-FI SETTINGS";
+        if (!lb->setup && strstr(lb->note, "SERVER DOES NOT")) small = "THE SERVER DOES NOT ANSWER"; /* (the Wi-Fi is up) */
         if (lb->setup && lb->note[0]) big = strncmp(lb->note, "ONLINE", 6) ? "NO CONNECTION" : "NO SERVER", small = lb->note;
         break;
     case LOBBY_FINDING: big = "FINDING", small = "A GROUP TO JOIN"; break;
@@ -5441,7 +5582,8 @@ static void screen_lobby(const WmLobby *lb) {
         if (lb->mode == 1 && lb->countdown > 0) {
             snprintf(t, sizeof t, "%d", lb->countdown);
             big = "STARTS IN", small = t;
-        } else big = "IN THE GROUP", small = lb->mode == 1 ? "WAITING FOR RACERS" : "THE HOST STARTS";
+        } else if (lb->votes) big = "GET READY", small = "";
+        else big = "IN THE GROUP", small = lb->mode == 1 ? "WAITING FOR RACERS" : "THE HOST STARTS";
         break;
     case LOBBY_SETTING_UP: big = "GET READY", small = "SETTING UP THE RACE"; break;
     case LOBBY_LEAVING: big = "LEAVING", small = ""; break;
@@ -5472,7 +5614,8 @@ static void screen_lobby(const WmLobby *lb) {
             const char *tier = r > 1800 ? "STAR" : r > 1600 ? "PRO" : r >= 1400 ? "RACER" : "ROOKIE"; /* the level, as a word */
             tile(212, y, 256, 21, g_net_room.member_id[i] == net_console_id()); /* the game's bar, lit for you */
             text_fit(222, y + 6, 1, nm, g_net_room.member_id[i] == net_console_id() ? C_YEL : C_WHT, AL_LEFT, 0, 160);
-            text(458, y + 6, 1, tier, C_DIM, AL_RIGHT, 0);
+            int rdy = lb->votes && wm_member_ready(g_net_room.member_id[i]);
+            text(458, y + 6, 1, rdy ? "READY" : tier, rdy ? RGB(0x80, 0xF0, 0x90) : C_DIM, AL_RIGHT, 0);
             rows++;
         }
     } else {
@@ -5485,6 +5628,16 @@ static void screen_lobby(const WmLobby *lb) {
     }
     static const Prompt p_host[] = {{B_CROSS, "START"}, {B_CIRCLE, "LEAVE"}};
     static const Prompt p_wait[] = {{B_CIRCLE, "LEAVE"}};
+    if (lb->votes) { /* a quick race: ready, or 30 s more (wm.c) */
+        Prompt p[3];
+        int np = 0;
+        if (lb->waits > 0) p[np++] = (Prompt){B_TRIANGLE, "WAIT 30 S MORE"};
+        p[np++] = (Prompt){B_CROSS, lb->ready ? "NOT READY" : "READY"};
+        p[np++] = (Prompt){B_CIRCLE, "LEAVE"};
+        text_fit(102, 176, 1, lb->ready ? "WAITING FOR THE OTHERS" : "STARTS WHEN ALL ARE READY", C_WHT, AL_CENTER, 0, 160);
+        footer(p, np);
+        return;
+    }
     int can_start = lb->phase == LOBBY_READY && lb->mode != 1;
     footer(can_start ? p_host : p_wait, can_start ? 2 : 1);
 }
@@ -5681,6 +5834,31 @@ static void quit_mode_card(const char *q, const char *sub) {
     static const Prompt pq[] = {{B_CROSS, "SELECT"}, {B_CIRCLE, "BACK"}};
     footer(pq, 2);
 }
+/* The game's CONTINUE / DISCONNECT: what ○ asks on every screen of a group (the game select, and the driver, kart,
+ * cup and course screens) on the DS's bottom screen, which our screens cover: the player could not leave the
+ * multiplayer menus (24.12.2026). The list object at *0x0217D3D4: +4 it is up, +0x18 its cursor (host, RAM
+ * compared before, on each row and after); the game takes up/down, × and ○ itself (net_question_keys). */
+static int net_question_up(void) {
+    u32 o = ui_scene() == 1 && wm_session_active() ? rd32(0x0217D3D4) : 0;
+    return is_ram_ptr(o) && rd32(o + 4) == 1 && rd32(o + 8) == 1;
+}
+void ui_leave_card(void);
+static void net_question_card(void) {
+    int cur = (int)rd32(rd32(0x0217D3D4) + 0x18);
+    rect(0, 0, 480, 272, 0xB0200A05);
+    boxes_reset();
+    info_box(96, 60, 288, 156);
+    text(240, 78, 1.5f, "LEAVE THE GROUP?", C_YEL, AL_CENTER, 1);
+    static const char *const ans[2] = {"STAY", "LEAVE"};
+    for (int i = 0; i < 2; i++) {
+        float y = 112 + i * 46;
+        if (dialog_button(140, y, 200, ans[i], i == cur)) continue;
+        tile(140, y - 4, 200, 34, i == cur);
+        text(240, y + 7, 1.5f, ans[i], i == cur ? C_YEL : C_WHT, AL_CENTER, 1);
+    }
+    static const Prompt p[] = {{B_CROSS, "SELECT"}, {B_CIRCLE, "BACK"}};
+    footer(p, 2);
+}
 static void confirm_card_at(const char *q, float x, float y, float w);
 static void confirm_card(const char *q) { confirm_card_at(q, 222, 204, 236); }
 /* the card at (x, y), w wide: the arena list has bars down to the footer, so its card sits at the
@@ -5698,6 +5876,17 @@ static void confirm_card_at(const char *q, float x, float y, float w) {
 int ui_menu_draw(void (*draw3d)(const Place *)) {
     int sc = ui_scene();
     boxes_reset();
+    if (hidden_question()) {
+        ui_init();
+        int top = IO16(0x304) & 0x8000;
+        sceGuDisable(GU_DEPTH_TEST);
+        bg_ge_begin();
+        background();
+        fit_screen(top ? 1 : 0, 8, 8, 464, 240, top ? 0 : draw3d);
+        footer(pr_select_back, 2);
+        fade(top);
+        return 1;
+    }
     if (sc == 1) item_icons_load(), sg_faces_load(); /* the race HUD's item icons and Shy Guy's race faces, read before any race */
     if (sc == 2) { /* the race's 2D screens are up: the pause menu */
         /* the race scene's first frames still have the loading screen's 2D layers on, before the race
@@ -6103,6 +6292,7 @@ int ui_menu_draw(void (*draw3d)(const Place *)) {
     sceGuShadeModel(GU_SMOOTH);
     bg_ge_begin();
     background();
+    footer_leave = wm_session_active();
     footer_card = confirm_scr && confirm_scr == scr; /* the card's footer only, from the first frame */
     switch (scr) {
     case 1: screen_mode(); break;
@@ -6132,7 +6322,7 @@ int ui_menu_draw(void (*draw3d)(const Place *)) {
     case 20: screen_tt_menu(); break;
     case 19: screen_mission_grid(main_top, draw3d); if (confirm_scr == 19) confirm_card("START THIS MISSION?"); break;
     case 16: screen_vs_rules(1); break;
-    case 14: if (wm_session_active()) screen_mp_game(); else screen_battle_mode(); break;
+    case 14: if (wm_session_active() || online_race) screen_mp_game(); /* (the group's end: its card comes over it) */ else screen_battle_mode(); break;
     case 17:
         screen_arena();
         if (confirm_scr == 17) confirm_card_at("BATTLE HERE?", 14, 200, 176);
@@ -6148,7 +6338,10 @@ int ui_menu_draw(void (*draw3d)(const Place *)) {
     case 18: screen_mission_levels(); break;
     default: screen_fallback(scr, main_top, draw3d); break;
     }
-    footer_card = 0;
+    footer_card = footer_leave = 0;
+    if (net_question_up()) net_question_card();
+    else if (leave_card) ui_leave_card();
+    else if (online_race && !self_left && !wm_session_active() && g_frame - link_lost_at > 60) link_ended_box("GROUP CLOSED");
     fade(main_top);
     return 1;
 }
@@ -6161,6 +6354,8 @@ u32 ui_autopilot_keys(void) {
     if (ui_scene() != 2 || race_over()) return (g_frame % 60) < 4 ? 1u : 0u;
     u32 res = rd32(RESULTS), karts = rd32(KARTS), c = rd32(0x02175600);
     if (!is_ram_ptr(res) || !is_ram_ptr(karts)) return 1;
+    const u32 all = karts;
+    karts += (u32)my_racer() * 0x5A8;
     float kx = (float)(s32)rd32(karts + 0x80), kz = (float)(s32)rd32(karts + 0x88);
     float tx, tz;
     u32 pts = is_ram_ptr(c) ? rd32(c + 0x64) : 0, n = is_ram_ptr(c) ? rd32(c + 0x68) : 0;
@@ -6185,8 +6380,8 @@ u32 ui_autopilot_keys(void) {
     } else {
         int myp = rd16(res + 0x50) & 15, tgt = 1;
         for (int i = 1; i < 8; i++)
-            if ((rd16(res + 0x50 + (u32)i * 0x8C) & 15) == (myp > 1 ? myp - 1 : 2)) tgt = i;
-        tx = (float)(s32)rd32(karts + (u32)tgt * 0x5A8 + 0x80), tz = (float)(s32)rd32(karts + (u32)tgt * 0x5A8 + 0x88);
+            if ((race_place(res, i)) == (myp > 1 ? myp - 1 : 2)) tgt = i;
+        tx = (float)(s32)rd32(all + (u32)tgt * 0x5A8 + 0x80), tz = (float)(s32)rd32(all + (u32)tgt * 0x5A8 + 0x88);
     }
     float fx = (float)(s32)rd32(karts + 0x50), fz = (float)(s32)rd32(karts + 0x58);
     float dx = tx - kx, dz = tz - kz;
@@ -6348,11 +6543,12 @@ static u32 stick_dirs(int lx, int ly) {
     return r;
 }
 
+static int leave_card;
 u32 ui_map_buttons(u32 b, int lx, int ly) {
     cfg_boot();
     /* driving buttons only while driving: over the pause menu, its quit card and the menus after the
      * finish the buttons are the menus' (× select, ○ back; ○ was the item, so BACK did nothing) */
-    int race = ui_scene() == 2 && g_frame - race_menu_at > 2;
+    int race = ui_scene() == 2 && g_frame - race_menu_at > 2 && !leave_card; /* (LEAVE THE RACE? too: its ○ threw the item) */
     ui_swap = cfg_ui.confirm_circle;
     ui_race_input(b);
     u32 k = stick_dirs(lx, ly);
@@ -6920,3 +7116,45 @@ static void cfg_map_from_mode(int mode) {
     u8 m = mode == 1 ? 0 : mode == 0 ? 1 : 2;
     if (cfg_ui.hud != HUD_CLEAN && m != cfg_ui.map) cfg_ui.map = m, map_dirty = 1;
 }
+
+#ifdef UI_MONKEY
+/* A walk of the menus by buttons alone (test builds): 10 s of random presses, then ○ every 0.7 s until the main menu
+ * is back. A place that keeps the player longer than 30 s is logged with its scene, screen and a question left up. */
+u32 ui_monkey_keys(u32 seed) {
+    static u32 rng, phase_at, key, until, next, trip, was_sc = 99, was_scr;
+    static int back, worst;
+    if (!rng) rng = seed * 2654435761u + 1, phase_at = g_frame;
+    int sc = ui_scene(), scr = sc == 1 ? ui_menu_screen() : -1;
+    if ((u32)sc != was_sc || (u32)scr != was_scr) was_sc = (u32)sc, was_scr = (u32)scr, plat_log("walk %u: scene %d screen %d\n", trip, sc, scr);
+    if (sc == 2) { /* a race: out by its menu: START, up to QUIT, ×, YES, × */
+        static const u16 q[8] = {8, 0x40, 1, 0x10, 1, 0, 1, 0};
+        u32 t = g_frame % 480;
+        phase_at = g_frame, back = 1;
+        return t % 60 < 4 ? q[t / 60] : 0;
+    }
+    if (!back && g_frame - phase_at > (seed >= 100 ? 2700u : 600u)) back = 1, phase_at = g_frame;
+    if (back) {
+        u32 t = g_frame - phase_at;
+        if (sc == 0 && !mp_open && t > 60) {
+            if ((int)t > worst) worst = (int)t;
+            plat_log("walk %u: back in %u frames (worst %d)\n", trip++, t, worst);
+            back = 0, phase_at = g_frame;
+            return 0;
+        }
+        if (t == 1800) {
+            plat_log("STUCK: walk %u scene %d screen %d question %d emblem %08X edit %08X options %08X\n", trip, sc, scr, game_question(), rd32(0x021A9BDC), rd32(0x021A9BCC), rd32(0x021A9BB4));
+        }
+        if (sc == 14) return t % 90 < 4 ? 1 : t % 90 >= 45 && t % 90 < 49 ? 0x10 : 0; /* the name's question */
+        if (sc == 3) return t % 80 < 4 ? 8 : t % 80 >= 40 && t % 80 < 44 ? 1 : 0; /* the emblem: START, SAVE & QUIT */
+        if (sc == 11 || sc == 9 || t > 1800) return g_frame % 40 < 4 ? (g_frame / 40 & 1 ? 1 : 2) : 0;
+        return t % 42 < 4 ? 2 : 0;
+    }
+    if (g_frame >= next) {
+        rng = rng * 1664525u + 1013904223u;
+        static const u16 pick[16] = {1, 1, 1, 1, 1, 1, 0x80, 0x80, 0x80, 0x40, 0x10, 0x20, 2, 8, 4, 0x400};
+        key = pick[rng >> 28];
+        until = g_frame + 3 + (rng >> 20 & 3), next = until + 16 + (rng >> 12 & 63);
+    }
+    return g_frame < until ? key : 0;
+}
+#endif

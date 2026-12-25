@@ -10,6 +10,7 @@
 #include <pspnet_inet.h>
 #include <pspnet_resolver.h>
 #include <psputility.h>
+#include <psppower.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -32,7 +33,7 @@ static char host[128], group[9];
 static int port;
 static int sock = -1, pdp = -1;
 static struct sockaddr_in peer;
-static char note[128];
+static char note[200];
 static SceUID thread = -1;
 static int loaded_common, loaded_inet, loaded_adhoc, net_inited, inet_inited, apctl_inited, adhoc_inited, ctl_inited;
 
@@ -70,11 +71,16 @@ static void say(const char *fmt, int v) {
 }
 
 static int set_peer(void);
+static int quiet, n_got, last_err;
+static void open_socket(void);
+static void find_self(void);
+static int n_nudge;
+enum { LOADED = (int)0x80110802 }; /* the module is in already (a try that failed leaves it: the next said NO CONNECTION at once, 24.12.2026) */
 static int start_node(void) {
     int r;
-    if ((r = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON)) < 0) return say("load net common: %08X", r), -1;
+    if ((r = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON)) < 0 && r != LOADED) return say("load net common: %08X", r), -1;
     loaded_common = 1;
-    if ((r = sceUtilityLoadNetModule(PSP_NET_MODULE_INET)) < 0) return say("load inet: %08X", r), -1;
+    if ((r = sceUtilityLoadNetModule(PSP_NET_MODULE_INET)) < 0 && r != LOADED) return say("load inet: %08X", r), -1;
     loaded_inet = 1;
     if ((r = sceNetInit(128 * 1024, 42, 4 * 1024, 42, 4 * 1024)) < 0) return say("sceNetInit: %08X", r), -1;
     net_inited = 1;
@@ -82,7 +88,7 @@ static int start_node(void) {
     inet_inited = 1;
     if ((r = sceNetApctlInit(0x8000, 48)) < 0) return say("sceNetApctlInit: %08X", r), -1;
     apctl_inited = 1;
-    int quiet = 1;
+    int quietly = 1; /* (it was called quiet, over the count below: that was never cleared, so after one failure every try ended at once) */
     if (ap_dialog) { /* the game shows the network dialog, which connects (or the player cancels) */
         ap_answer = 0;
         say("choosing a connection", 0);
@@ -90,9 +96,9 @@ static int start_node(void) {
         while (!ap_answer && !stop_req) sceKernelDelayThread(20 * 1000);
         state = ST_CONNECTING;
         if (ap_answer & AP_CANCEL) return say("connection cancelled", 0), -1;
-        quiet = (ap_answer & AP_QUIET) != 0;
+        quietly = (ap_answer & AP_QUIET) != 0;
     }
-    if (quiet && (r = sceNetApctlConnect(1)) < 0) return say("no Wi-Fi connection set up (%08X)", r), -1;
+    if (quietly && (r = sceNetApctlConnect(1)) < 0) return say("no Wi-Fi connection set up (%08X)", r), -1;
     int st = 0, prev = -1;
     for (int t = 0; t < 600 && !stop_req; t++) { /* 30 s */
         if (sceNetApctlGetState(&st) < 0) break;
@@ -103,10 +109,10 @@ static int start_node(void) {
     }
     if (st != 4) return say("no access point in 30 s (state %d)", st), -1;
     if (set_peer() < 0) return -1;
-    sock = sceNetInetSocket(AF_INET, SOCK_DGRAM, 0);
-    if (sock < 0) return say("socket: %08X", sceNetInetGetErrno()), -1;
-    int one = 1;
-    sceNetInetSetsockopt(sock, SOL_SOCKET, SO_NONBLOCK, &one, sizeof one);
+    quiet = n_got = n_nudge = 0;
+    find_self();
+    open_socket();
+    if (sock < 0) return say("socket: %08X", last_err), -1;
     return 0;
 }
 
@@ -130,9 +136,9 @@ static int set_peer(void) {
 
 static int start_adhoc(void) {
     int r;
-    if ((r = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON)) < 0) return say("load net common: %08X", r), -1;
+    if ((r = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON)) < 0 && r != LOADED) return say("load net common: %08X", r), -1;
     loaded_common = 1;
-    if ((r = sceUtilityLoadNetModule(PSP_NET_MODULE_ADHOC)) < 0) return say("load ad hoc: %08X", r), -1;
+    if ((r = sceUtilityLoadNetModule(PSP_NET_MODULE_ADHOC)) < 0 && r != LOADED) return say("load ad hoc: %08X", r), -1;
     loaded_adhoc = 1;
     if ((r = sceNetInit(128 * 1024, 42, 4 * 1024, 42, 4 * 1024)) < 0) return say("sceNetInit: %08X", r), -1;
     net_inited = 1;
@@ -175,6 +181,7 @@ static int run_retarget(SceSize args, void *argp) {
     return 0;
 }
 
+void pknet_stop(void);
 int pknet_start(int m, const char *h, int p) {
     if (state == ST_NEED_AP && (m & (AP_DONE | AP_QUIET | AP_CANCEL))) { /* the dialog's answer */
         ap_answer = m & (AP_DONE | AP_QUIET | AP_CANCEL);
@@ -191,6 +198,7 @@ int pknet_start(int m, const char *h, int p) {
         return 0;
     }
     if (state == ST_CONNECTING || state == ST_READY || state == ST_NEED_AP) return 0;
+    if (state == ST_FAILED) pknet_stop(); /* what the failed try left up would refuse the next one */
     ap_dialog = (m & AP_DIALOG) != 0;
     mode = m & 0xFF;
     port = p;
@@ -218,20 +226,99 @@ int pknet_note(char *out, int max) {
     return state;
 }
 
+/* no word from the node for 25 s (the game asks once a frame): failed */
+enum { GIVE_UP = 1500 };
+static int quiet, n_sent, n_bad, n_got, last_err, send_err;
+
+static void open_socket(void) {
+    int on = 1;
+    if (sock >= 0) sceNetInetClose(sock), sock = -1;
+    n_sent = n_bad = last_err = send_err = 0;
+    sock = sceNetInetSocket(AF_INET, SOCK_DGRAM, 0);
+    if (sock < 0) { last_err = sceNetInetGetErrno(); return; }
+    sceNetInetSetsockopt(sock, SOL_SOCKET, SO_NONBLOCK, &on, sizeof on);
+}
+static int put_num(int o, const char *name, int v) {
+    char d[12];
+    int k = 0;
+    while (*name && o < (int)sizeof note - 14) note[o++] = *name++;
+    unsigned u = v < 0 ? (note[o++] = '-', (unsigned)-v) : (unsigned)v;
+    do d[k++] = (char)('0' + u % 10); while (u /= 10);
+    while (k) note[o++] = d[--k];
+    return o;
+}
+static void tell(void) {
+    int o = put_num(0, "way: sent ", n_sent);
+    o = put_num(o, " bad ", n_bad), o = put_num(o, " err ", send_err);
+    o = put_num(o, " got ", n_got), o = put_num(o, " err ", last_err), o = put_num(o, " nudged ", n_nudge);
+    note[o] = 0;
+}
+
+/* Another device in the home can have the PSP's address (24.12.2026: a smart plug): the router then sends the answers
+ * to whichever of the two it heard last, and the game hears nothing. A packet to an address of the home network that
+ * the PSP does not know makes it ask for it aloud (ARP), its own address and hardware address with it, and the router
+ * and everyone else correct their tables by that. So: after a second and a half of silence one a second, each to another. */
+static unsigned self_ip; /* as it is in memory: the last byte on top */
+static unsigned heard_at, nudged_at;
+static int nudge_sock = -1;
+static void find_self(void) {
+    union SceNetApctlInfo i;
+    struct in_addr a;
+    self_ip = 0, heard_at = nudged_at = sceKernelGetSystemTimeLow();
+    if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &i) >= 0 && sceNetInetInetAton(i.ip, &a)) self_ip = a.s_addr;
+}
+static void nudge(void) {
+    unsigned now = sceKernelGetSystemTimeLow();
+    if (!self_ip || now - heard_at < 1500 * 1000 || now - nudged_at < 1000 * 1000) return;
+    nudged_at = now;
+    if (nudge_sock < 0) {
+        int on = 1;
+        nudge_sock = sceNetInetSocket(AF_INET, SOCK_DGRAM, 0);
+        if (nudge_sock < 0) return;
+        sceNetInetSetsockopt(nudge_sock, SOL_SOCKET, SO_NONBLOCK, &on, sizeof on);
+    }
+    unsigned last = 200 + n_nudge % 54;
+    if (last == self_ip >> 24) last = 254;
+    struct sockaddr_in to;
+    zero(&to, sizeof to);
+    to.sin_len = sizeof to, to.sin_family = AF_INET, to.sin_port = htons(9);
+    to.sin_addr.s_addr = (self_ip & 0xFFFFFF) | last << 24;
+    sceNetInetSendto(nudge_sock, "", 1, 0, (struct sockaddr *)&to, sizeof to);
+    n_nudge++;
+}
+
 int pknet_send(const void *p, int n) {
     if (state != ST_READY) return -1;
-    if (mode == MODE_NODE) return (int)sceNetInetSendto(sock, p, (size_t)n, 0, (struct sockaddr *)&peer, sizeof peer);
+    if (mode == MODE_NODE) {
+        int r = (int)sceNetInetSendto(sock, p, (size_t)n, 0, (struct sockaddr *)&peer, sizeof peer);
+        if (r == n) n_sent++;
+        else n_bad++, send_err = sceNetInetGetErrno();
+        return r;
+    }
     static unsigned char bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     return sceNetAdhocPdpSend(pdp, bcast, (unsigned short)port, (void *)p, (unsigned int)n, 0, 1);
 }
 
+/* called until it has nothing more, so at least once a frame */
 int pknet_recv(void *p, int max) {
     if (state != ST_READY) return -1;
     if (mode == MODE_NODE) {
         struct sockaddr_in from;
         socklen_t fl = sizeof from;
         int n = (int)sceNetInetRecvfrom(sock, p, (size_t)max, 0, (struct sockaddr *)&from, &fl);
-        return n > 0 ? n : -1;
+        if (n > 0) {
+            unsigned now = sceKernelGetSystemTimeLow();
+            int back = now - heard_at > 2500 * 1000;
+            heard_at = now;
+            if (!n_got++ || back) tell();
+            return n;
+        }
+        last_err = sceNetInetGetErrno();
+        nudge();
+        if (n_got) return -1;
+        if (++quiet >= GIVE_UP) return say("THE SERVER DOES NOT ANSWER", 0), state = ST_FAILED, -1;
+        if (quiet % 300 == 0) tell();
+        return -1;
     }
     unsigned char mac[6];
     unsigned short sport;
@@ -246,6 +333,7 @@ void pknet_stop(void) {
     if ((state == ST_CONNECTING || state == ST_NEED_AP) && thread >= 0) sceKernelWaitThreadEnd(thread, 0);
     if (thread >= 0) sceKernelDeleteThread(thread), thread = -1;
     if (sock >= 0) sceNetInetClose(sock), sock = -1;
+    if (nudge_sock >= 0) sceNetInetClose(nudge_sock), nudge_sock = -1;
     if (pdp >= 0) sceNetAdhocPdpDelete(pdp, 0), pdp = -1;
     if (ctl_inited) sceNetAdhocctlDisconnect(), sceNetAdhocctlTerm(), ctl_inited = 0;
     if (adhoc_inited) sceNetAdhocTerm(), adhoc_inited = 0;

@@ -323,7 +323,13 @@ int plat_net_send(const u8 *p, int n) {
 
 int plat_net_recv(u8 *p, int max) {
     if (!loaded) return -1;
-    return pknet_recv(p, max);
+    int n = pknet_recv(p, max);
+    static char said[200];
+    char note[200];
+    pknet_note(note, sizeof note);
+    if (!strncmp(note, "way: ", 5) && strcmp(note, said)) /* (net.c tell) */
+        strcpy(said, note), plat_log("net: %s\n", note);
+    return n;
 }
 
 /* leaving a room keeps the PSP's online connection up (no second network dialog when the player goes

@@ -89,20 +89,36 @@ static u32 script_keys(void) {
     extern int g_cpu_player;
     u32 autodrive_keys(void);
     extern int g_net_bot;
-    if (getenv("MKDS_AUTOPILOT")) { /* as the PSP's mkds_autopilot (ui.c ui_autopilot_keys): the player's own pad */
+    if (getenv("MKDS_BOT_STOP") && atoi(getenv("MKDS_BOT_STOP")) && g_frame > (u32)atoi(getenv("MKDS_BOT_STOP")) && g_frame < (u32)atoi(getenv("MKDS_BOT_STOP")) + 14000 && (s16)rd16(0x021653BA) == 2 && rd32(rd32(0x021755FC) + 0x4CC) != 1) {
+        /* tests: a racer who stands still for good */
+    } else if (getenv("MKDS_AUTOPILOT")) { /* as the PSP's mkds_autopilot (ui.c ui_autopilot_keys): the player's own pad */
         u32 res = rd32(0x021755FCu), karts = rd32(0x0217ACF8u), c = rd32(0x02175600u);
         int scene = (s16)rd16(0x021653BAu), over = (res >> 22) == 8 && rd32(res + 0x4CC) == 1;
         if (scene != 2 || over) return (g_frame % 60) < 4 ? 1u : 0u;
         if ((karts >> 22) != 8 || (c >> 22) != 8) return 1;
+        u32 cfg = rd32(0x021759A0u), own = (cfg >> 22) == 8 ? rd8(cfg + 0x62) : 0; /* a console that joined is not racer 0 */
+        if (own < 8) karts += own * 0x5A8;
         float kx = (float)(s32)rd32(karts + 0x80), kz = (float)(s32)rd32(karts + 0x88);
         u32 pts = rd32(c + 0x64), n = rd32(c + 0x68);
         if ((pts >> 22) != 8 || n < 3 || n > 511) return 1;
         static u32 at, race_frame;
         if (g_frame - race_frame > 120) at = 0;
         race_frame = g_frame;
+        /* against a wall (24.12.2026: the player's opponent stood off the road for a whole race): no way made in 2 s,
+         * so back for one, then on from the nearest point of the route */
+        static float wx, wz;
+        static u32 wat, back;
+        u32 look = 4;
+        if (g_frame - wat > 300) wat = g_frame, wx = kx, wz = kz, back = 0;
+        else if (g_frame - wat == 120) {
+            float mx = (kx - wx) / 4096, mz = (kz - wz) / 4096;
+            if (mx * mx + mz * mz < 60 * 60 && rd32(res + 8)) back = g_frame + 60, fprintf(stderr, "autopilot: stuck at %d,%d, frame %u\n", (int)(kx / 4096), (int)(kz / 4096), g_frame);
+            wat = g_frame, wx = kx, wz = kz;
+        }
+        if (back && (s32)(back - g_frame) <= 0) back = 0, look = n;
         u32 best = at;
         float bd = 1e30f;
-        for (u32 k = 0; k < 4; k++) {
+        for (u32 k = 0; k < look; k++) {
             u32 i = (at + k) % n;
             float dx = (float)(s32)rd32(pts + i * 24) - kx, dz = (float)(s32)rd32(pts + i * 24 + 8) - kz;
             if (dx * dx + dz * dz < bd) bd = dx * dx + dz * dz, best = i;
@@ -113,7 +129,11 @@ static u32 script_keys(void) {
         float fx = (float)(s32)rd32(karts + 0x50), fz = (float)(s32)rd32(karts + 0x58);
         float dx = tx - kx, dz = tz - kz, len = sqrtf(dx * dx + dz * dz) * 4096.0f;
         float cross = len > 0 ? (fx * dz - fz * dx) / len : 0;
-        return 1u | (cross > 0.06f ? 1u << 4 : cross < -0.06f ? 1u << 5 : 0);
+        if (back) return 2u | (cross > 0 ? 1u << 5 : 1u << 4);
+        static int lp = -1; /* MKDS_BOT_L=N: the item button for 6 frames every N, as below */
+        if (lp < 0) lp = getenv("MKDS_BOT_L") ? atoi(getenv("MKDS_BOT_L")) : 0;
+        u32 use = lp && g_frame % (u32)lp < 6 ? 1u << 9 : 0;
+        return use | 1u | (cross > 0.06f ? 1u << 4 : cross < -0.06f ? 1u << 5 : 0);
     }
     u32 k = g_cpu_player || g_net_bot ? autodrive_keys() : 0;
     /* MKDS_BOT_L=N (test runs): the item button (L) pressed for 6 frames every N frames of the race,
@@ -396,10 +416,20 @@ static void scan_debug(void) {
     static u32 files[256];
     if ((long)g_frame == at) fprintf(stderr, "scan: %d models\n", nr_each_model_in(files, nr_find_models(files, 256), scan_cb));
 }
-static void dump_at(void) { /* MKDS_DUMP_AT=frame: main RAM to MKDS_DUMP then */
-    static long at = -2;
-    if (at == -2) at = getenv("MKDS_DUMP_AT") ? atol(getenv("MKDS_DUMP_AT")) : -1;
-    if ((long)g_frame == at) dump_ram();
+static void dump_at(void) { /* MKDS_DUMP_AT=frame[,frame...]: main RAM to MKDS_DUMP then (a list: MKDS_DUMP.frame each) */
+    const char *at = getenv("MKDS_DUMP_AT"), *p = getenv("MKDS_DUMP");
+    if (!at || !p) return;
+    int list = strchr(at, ',') != 0;
+    for (char *e; *at; at = *e ? e + 1 : e) {
+        long f = strtol(at, &e, 10);
+        if (e == at) break;
+        if ((long)g_frame != f) continue;
+        if (!list) { dump_ram(); continue; }
+        char path[512];
+        snprintf(path, sizeof path, "%s.%ld", p, f);
+        FILE *o = fopen(path, "wb");
+        if (o) fwrite(g_main, 1, sizeof g_main, o), fclose(o);
+    }
 }
 /* MKDS_WIN_CUP (test runs): as the PSP's mkds_win_cup, the player's Grand Prix total after race 3
  * raised to 120 during the last race, so the game awards the gold and runs its unlock check */
@@ -700,7 +730,9 @@ void plat_frame(void) {
         static u64 next;
         u64 now = plat_time_us();
         if (!next || now > next + 100000) next = now;
-        next += 16715;
+        static int step_us; /* MKDS_FRAME_US: another console's clock (a PSP's 16683) */
+        if (!step_us) step_us = getenv("MKDS_FRAME_US") ? atoi(getenv("MKDS_FRAME_US")) : 16715;
+        next += (u32)step_us;
         if (next > now) usleep((useconds_t)(next - now));
     }
     {

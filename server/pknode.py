@@ -62,6 +62,7 @@ class Client:
         self.joined = 0.0
         self.tokens = RATE  # packets per second budget
         self.secret_hash = b""
+        self.game = 0  # the game's network version, 0 before 0.3
         self.quick_since = None
 
 
@@ -69,6 +70,7 @@ class Room:
     def __init__(self, key, public):
         self.key = key
         self.public = public
+        self.game = 0  # its first member's: quick match keeps versions apart
         self.members = []  # join order; the first is the game's host (parent)
         self.entry_open = True
         self.game_players = 0
@@ -228,6 +230,7 @@ class Node(asyncio.DatagramProtocol):
             node_id = random.getrandbits(24) | 0x01000000
         c = Client(addr, node_id, pid, name)
         c.rating = rating
+        c.game = body[41] >> 4
         c.secret_hash = hashlib.sha256(b"pk-secret" + secret).digest()
         self.clients[addr] = c
         self.by_id[node_id] = c
@@ -260,7 +263,7 @@ class Node(asyncio.DatagramProtocol):
         """quick match: an open public room near the player's rating, else a new one."""
         best, best_d = None, None
         for r in self.rooms.values():
-            if not r.public or not r.entry_open or len(r.members) >= min(ROOM_MAX, 8) or not r.members:
+            if not r.public or not r.entry_open or len(r.members) >= min(ROOM_MAX, 8) or not r.members or r.game != c.game:
                 continue
             d = abs(r.avg_rating() - c.rating)
             if best is None or d < best_d:
@@ -274,6 +277,8 @@ class Node(asyncio.DatagramProtocol):
         return self.new_room(None, public=True)
 
     def join(self, c, room):
+        if not room.members:
+            room.game = c.game
         c.room = room
         c.joined = time.monotonic()
         room.members.append(c)

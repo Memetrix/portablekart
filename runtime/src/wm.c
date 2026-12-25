@@ -22,8 +22,26 @@ static struct {
     u32 t, since, last_n, yield;
     char banner[32];
 } qa;
+/* The quick race's start (the player, 24.12.2026: "what if they want to wait longer?"): 30 s from the last one
+ * in; × says ready, and once all are the race starts in 3 s; △ asks for 30 s more, twice a player at most. The
+ * host keeps the time, each player's word goes to all twice a second as a frame older versions pass over (with an
+ * older host its own 10 s hold: no votes there, WmLobby.votes). */
+enum { AIR_LOBBY = 7, LOBBY_START = 1800, LOBBY_MORE = 1800, LOBBY_MOST = 5400, LOBBY_SOON = 180, LOBBY_WAITS = 2 };
+static struct {
+    int ready, waits;                                   /* this player's */
+    u32 deadline, waits_seen;                           /* the host's */
+    struct { u32 id, seen; int ready, waits; } who[8];  /* the others' last word */
+} vote;
+static u32 lobby_left(void) { return (s32)(vote.deadline - g_frame) > 0 ? vote.deadline - g_frame : 0; }
+int wm_member_ready(u32 id) {
+    if (id == net_console_id()) return vote.ready;
+    for (int i = 0; i < 8; i++)
+        if (vote.who[i].id == id && vote.who[i].seen && g_frame - vote.who[i].seen < 180) return vote.who[i].ready;
+    return 0;
+}
 #define WLOG(...) do { if (wm_log) plat_log(__VA_ARGS__); } while (0)
 
+static void lobby_vote_tick(void);
 /* --- WM constants ------------------------------------------------------------------------------ */
 
 enum { ST_READY = 0, ST_STOP, ST_IDLE, ST_CLASS1, ST_TESTMODE, ST_SCAN, ST_CONNECT, ST_PARENT, ST_CHILD,
@@ -59,6 +77,7 @@ static struct {
 
 /* an MP frame holds one frame's port packets (the game's are at most 444 bytes, usually far less) */
 #define MP_FRAME_MAX 640
+#define INWIN 16  /* frames kept that came before one still missing (each lost frame made the sender repeat all after it) */
 #define OUTWIN 64 /* frames in flight per link: a round trip of ~1 s at one frame per frame */
 #define NLINK 8   /* the game's groups hold eight */
 typedef struct {
@@ -67,6 +86,7 @@ typedef struct {
     int resent;
     u8 data[MP_FRAME_MAX];
 } OutFrame;
+typedef struct { u16 seq, len; u8 data[MP_FRAME_MAX]; } InFrame; /* seq 0: empty */
 
 typedef struct {
     int used;
@@ -78,6 +98,7 @@ typedef struct {
     u16 tx_seq, rx_seq;
     int ack_due;
     OutFrame *out; /* OUTWIN of them (41 KB), taken when the link comes up, kept */
+    InFrame *in;   /* INWIN of them (10 KB), by seq % INWIN */
     int nout;
     int srtt, rto; /* round trip and resend timeout, in frames */
 } Link;
@@ -120,6 +141,23 @@ static u16 port_seq[16];
  * each copy, and a late answer arriving after FE clears the profiles the child has received: it then
  * never reports a full set and the race never starts. On the DS all answers come long before FE. */
 static int prof_want_seen;
+/* The answer only sets a flag; the game clears its set of profiles when it next runs. To the last child it goes out
+ * together with FE, the first profile a frame later: arriving in one lump, that profile was taken and then cleared,
+ * nobody sent it again and the group ended a minute later (25.12.2026, four at 200 ms). So what follows the answer
+ * waits a few frames, as it did on the DS's radio. */
+enum { PROF_GAP = 4 };
+static u32 prof_hold;
+static int prof_test = -1; /* tests: 1 the lump is made, 2 made and the wait left out */
+static u16 get16(const u8 *p);
+static int prof_answer(const u8 *p, int n) { /* a frame with "got it" in it */
+    while (n >= 3) {
+        int len = get16(p + 1);
+        if (len > n - 3) return 0;
+        if (p[0] == 14 && len == 4 && p[4] == 0xFF) return 1;
+        p += 3 + len, n -= 3 + len;
+    }
+    return 0;
+}
 
 /* events for the ARM9, in blocks of the ARM7 work buffer */
 #define SLOT_SIZE 0x60
@@ -220,6 +258,22 @@ static void set_children(void) {
     set16(S_MP_READY, child_bitmap() | ghosts);
 }
 static int ds_racing(void);
+/* The host left (or fell silent) in a race of three or more: the others race on without it. Its kart gets empty
+ * input as any racer's who left, from the step the first of those who stay names (ds_tick); the game keeps its
+ * link up in its own eyes until the race's screens are over: only a host leads the menus, so there the group ends */
+static int orphan;
+/* A racer who leaves can be stood in for in a race and on the host's screens around it (the rules, cups, courses).
+ * On the screens where each picks for themselves (the game, 14, the drivers, 8 15 21, the karts, 9 22) the others
+ * wait for a choice only their console sends, for good (four copies, 24.12.2026): the group ends there instead */
+static int can_go_on(void) {
+    int sc = (s16)rd16(0x021653BAu);
+    u32 mm = rd32(0x0217B41Cu);
+    int scr = (mm >> 22) == 8 ? (int)rd32(mm + 0xC) : -1;
+    if (sc == 2) return 1;
+    return sc == 1 && ((scr >= 10 && scr <= 13) || scr == 16 || scr == 17 || scr == 29);
+}
+static int orphan_begin(void);
+static void orphan_left(u32 node);
 
 static void send_beacon(void) {
     u8 f[25 + 112];
@@ -297,8 +351,10 @@ static void child_event(u16 state, u16 reason) {
 
 static void link_clear(Link *l) {
     OutFrame *out = l->out;
+    InFrame *in = l->in;
     memset(l, 0, sizeof *l);
     l->out = out;
+    l->in = in;
 }
 static void links_clear(void) {
     for (int i = 0; i < NLINK; i++) link_clear(&links[i]);
@@ -306,12 +362,15 @@ static void links_clear(void) {
 static void link_reset(Link *l, u32 node, const u8 *mac) {
     link_clear(l);
     if (!l->out && !(l->out = malloc(sizeof(OutFrame) * OUTWIN))) plat_fatal("no memory for a network link");
+    if (!l->in && !(l->in = malloc(sizeof(InFrame) * INWIN))) plat_fatal("no memory for a network link");
+    for (int i = 0; i < INWIN; i++) l->in[i].seq = 0;
     l->used = 1;
     l->node = node;
     if (mac) memcpy(l->mac, mac, 6);
     l->seen = g_frame;
 }
 
+u32 air_in, air_bytes; /* (tests) */
 static void send_leave(u32 node, u16 reason) {
     u8 f[9];
     f[0] = AIR_LEAVE;
@@ -325,7 +384,7 @@ static void drop_child(int aid, u16 reason, int tell) {
     if (!l->used) return;
     if (tell) send_leave(l->node, reason);
     l->used = 0;
-    if (ds_racing() && connected_count() >= 1 && !leaving_all) { /* others still race: the kart drops out */
+    if (ds_racing() && connected_count() >= 1 && !leaving_all && can_go_on()) { /* others still race: the kart drops out */
         ghosts |= (u16)(1 << aid);
         ghost_at[aid] = g_frame;
         set_children();
@@ -349,6 +408,8 @@ static void drop_ghosts(void) {
 
 static void lose_parent(u16 reason) {
     if (role != 2) return;
+    if (!leaving_all && orphan_begin()) return;
+    orphan = 0, ghosts = 0;
     links[0].used = 0;
     role = 0;
     mp_on = 0;
@@ -370,8 +431,10 @@ void wm_leave_session(void) {
         drop_ghosts();
         leaving_all = 0;
     } else if (role == 2) {
-        send_leave(links[0].node, 0);
+        send_leave(orphan ? 0 : links[0].node, 0);
+        leaving_all = 1;
         lose_parent(0);
+        leaving_all = 0;
     }
 }
 
@@ -390,16 +453,21 @@ static void link_send(Link *l, const u8 *frame, int len) {
     put16(o->data + 1, o->seq);
 }
 
+/* Every frame goes out twice, two frames apart (one lost packet then costs 33 ms, not a round trip: the game's
+ * own setup exchange has timeouts made for the DS's radio); then the oldest four are repeated, each time after
+ * twice as long, until acknowledged. (All of them used to be, every 6 frames until a round trip was known, and one
+ * longer than that was never known: with eight at 200 ms the host got 14000 packets a second and then none.) */
 static void link_flush(Link *l) {
     int sent = 0;
     for (int i = 0; i < l->nout; i++) {
         OutFrame *o = &l->out[i];
-        int rto = l->rto ? l->rto : 6;
-        /* every frame goes out twice, two frames apart (one lost packet then costs 33 ms, not a
-         * round trip: the game's own setup exchange has timeouts made for the DS's radio), then
-         * again once a round trip has passed without an acknowledgement */
-        if (o->sent && o->resent == 0 && o->first == o->sent && g_frame - o->sent >= 2) rto = 2;
-        if (o->sent && g_frame - o->sent < (u32)rto) continue;
+        u32 ago = g_frame - o->sent;
+        if (o->sent && o->resent == 0) {
+            if (ago < 2) continue;
+        } else if (o->sent) {
+            u32 wait = (u32)(l->rto ? l->rto : 20) << (o->resent < 4 ? o->resent - 1 : 3);
+            if (i >= 4 || ago < (wait < 90 ? wait : 90)) continue;
+        }
         put16(o->data + 3, l->rx_seq);                       /* the latest acknowledgement rides along */
         net_air_send(l->node, o->data, o->len);
         if (o->sent) o->resent++;
@@ -422,7 +490,7 @@ static void link_acked(Link *l, u16 ack) {
         if ((s16)(o->seq - ack) > 0) {
             if (k != i) l->out[k] = *o;
             k++;
-        } else if (o->seq == ack && o->first && o->resent <= 1) { /* a sample of the round trip (from the first send) */
+        } else if (o->seq == ack && o->first) { /* a sample of the round trip, from the first send: too long rather than too short */
             int rtt = (int)(g_frame - o->first);
             l->srtt = l->srtt ? (7 * l->srtt + rtt) / 8 : rtt;
             l->rto = l->srtt + l->srtt / 2 + 3;
@@ -480,6 +548,35 @@ static int mp_packets(const u8 *p, int n) {
     return k;
 }
 
+/* taken only when every packet in it has room in the event queue: a frame acknowledged and then cut short at a full
+ * queue lost the rest of its packets for good (an item thrown, a hit). It waits here until the game has read its events */
+static void take_in_order(Link *l, int src_aid) {
+    for (;;) {
+        u16 next = (u16)(l->rx_seq + 1) ? (u16)(l->rx_seq + 1) : 1;
+        InFrame *k = &l->in[next % INWIN];
+        if (k->seq != next) return;
+        if (role == 2 && prof_hold && (s32)(prof_hold - g_frame) > 0) return;
+        prof_hold = 0;
+        int answer = role == 2 && mp_on && prof_answer(k->data + 6, k->len - 6);
+        if (prof_test < 0) prof_test = getenv("MKDS_PROF_LUMP") ? atoi(getenv("MKDS_PROF_LUMP")) : 0;
+        if (answer && prof_test && g_frame - l->seen < 60) { /* (tests) */
+            static u32 since;
+            static u16 which;
+            if (which != next) which = next, since = g_frame;
+            u16 last = (u16)(next + 3);
+            if (l->in[last % INWIN].seq != last && g_frame - since < 45) return;
+            WLOG("wm: f%u the answer with %s after it\n", g_frame, l->in[last % INWIN].seq == last ? "three frames" : "nothing");
+        }
+        if (answer && prof_test != 2) prof_hold = g_frame + PROF_GAP;
+        if (mp_on && 64 - evq_n < mp_packets(k->data + 6, k->len - 6)) return;
+        k->seq = 0;
+        l->rx_seq = next;
+        l->ack_due = 1;
+        if (mp_on) deliver(src_aid, l, k->data + 6, k->len - 6);
+        if (!l->used) return;
+    }
+}
+
 static void on_mp(Link *l, int src_aid, const u8 *f, int n) {
     if (n < 6) return;
     u16 seq = get16(f + 1), ack = get16(f + 3);
@@ -489,16 +586,12 @@ static void on_mp(Link *l, int src_aid, const u8 *f, int n) {
     if (!seq) return;
     l->ack_due = 1;
     u16 next = (u16)(l->rx_seq + 1) ? (u16)(l->rx_seq + 1) : 1;
-    if (seq != next) return; /* lost before or already had: the sender repeats it (ack_due tells it where we are) */
-    /* taken only when every packet in it has room in the event queue: a frame acknowledged and then
-     * cut short at a full queue lost the rest of its packets for good (an item thrown, a hit); left
-     * unacknowledged, the sender repeats it once the game has read its events */
-    if (mp_on && 64 - evq_n < mp_packets(f + 6, n - 6)) {
-        WLOG("wm: f%u mp frame %u from aid %d waits: event queue has %d free\n", g_frame, seq, src_aid, 64 - evq_n);
-        return;
-    }
-    l->rx_seq = seq;
-    if (mp_on) deliver(src_aid, l, f + 6, n - 6);
+    u16 ahead = (u16)(seq - next);
+    if (ahead >= INWIN || n > MP_FRAME_MAX) return; /* already had, or too far on: the sender repeats it */
+    InFrame *k = &l->in[seq % INWIN];
+    k->seq = seq, k->len = (u16)n;
+    memcpy(k->data, f, (size_t)n);
+    take_in_order(l, src_aid);
 }
 
 /* SetMPData: queued port packets go out with this frame's MP frame; their blocks answer PORT_SEND */
@@ -552,6 +645,7 @@ static Link *link_of(u32 node, int *aid) {
 
 void wm_air_frame(u32 src, const u8 *f, int n) {
     if (n < 1 || !sys_status) return;
+    air_in++, air_bytes += (u32)n;
     if (wm_log > 3) WLOG("wm: f%u air %d from %06X (%d bytes)\n", g_frame, f[0], src & 0xFFFFFF, n);
     int aid = 0;
     Link *l;
@@ -569,6 +663,27 @@ void wm_air_frame(u32 src, const u8 *f, int n) {
         memcpy(heard[k].mac, f + 18, 6);
         heard[k].len = n;
         memcpy(heard[k].frame, f, (size_t)n);
+        break;
+    }
+    case 9: { /* wfc.c AIR_KNOWS */
+        void wfc_heard(u32 src, const u8 *p, int n);
+        wfc_heard(src, f, n);
+        break;
+    }
+    case 8: { /* wfc.c */
+        void wfc_rx(u32 src, const u8 *p, int n);
+        wfc_rx(src, f, n);
+        break;
+    }
+    case AIR_LOBBY: { /* version, ready, waits asked for */
+        if (n < 4) break;
+        int k = 0;
+        for (int i = 0; i < 8; i++) {
+            if (vote.who[i].id == src) { k = i; break; }
+            if (vote.who[i].seen < vote.who[k].seen) k = i;
+        }
+        vote.who[k].id = src, vote.who[k].seen = g_frame ? g_frame : 1;
+        vote.who[k].ready = f[2] & 1, vote.who[k].waits = f[3] < LOBBY_WAITS ? f[3] : LOBBY_WAITS;
         break;
     }
     case AIR_JOIN: { /* mac[6], ssid[24] */
@@ -619,6 +734,7 @@ void wm_air_frame(u32 src, const u8 *f, int n) {
         break;
     case AIR_LEAVE:
         if (role == 1 && link_of(src, &aid) && aid) drop_child(aid, n >= 9 ? get16(f + 7) : 0, 0);
+        else if (role == 2 && orphan) orphan_left(src);
         else if (role == 2 && src == links[0].node) lose_parent(n >= 9 ? get16(f + 7) : 0);
         break;
     case AIR_MP:
@@ -708,6 +824,7 @@ void wm_command(u32 blk) {
            * player who chose to leave keeps leaving (the game restarts the radio on the way out) */
             u32 y = qa.yield, c = qa.cancel;
             memset(&qa, 0, sizeof qa);
+            memset(&vote, 0, sizeof vote);
             qa.yield = y;
             qa.cancel = c;
             last_scan = g_frame; /* the list comes up next */
@@ -725,7 +842,7 @@ void wm_command(u32 blk) {
         leaving_all = 0, ghosts = 0;
         if (role == 2 && links[0].used) send_leave(links[0].node, 0);
         links_clear();
-        role = 0, mp_on = 0, npend = 0, prof_want_seen = 0;
+        role = 0, mp_on = 0, npend = 0, prof_want_seen = 0, orphan = 0;
         set32(S_MP_FLAG, 0);
         set_state(ST_IDLE);
         done(blk, api, E_SUCCESS);
@@ -798,7 +915,7 @@ void wm_command(u32 blk) {
         } else if (role == 2) {
             send_leave(links[0].node, 0);
             links[0].used = 0;
-            role = 0, mp_on = 0;
+            role = 0, mp_on = 0, orphan = 0;
             set32(S_MP_FLAG, 0);
             set_state(ST_IDLE);
         }
@@ -891,6 +1008,10 @@ void wm_vblank(void) {
         init = 1;
         const char *e = getenv("MKDS_WMLOG");
         wm_log = e ? atoi(e) : 0;
+#ifdef __PSP__
+        int plat_game_file(const char *name);
+        if (plat_game_file("mkds_wmlog")) wm_log = 2; /* (tests: a switch) */
+#endif
         e = getenv("MKDS_NET_LEAVE_AT"); /* tests: the player leaves the session at this frame */
         leave_at = e ? (u32)atoi(e) : 0;
     }
@@ -963,12 +1084,21 @@ void wm_vblank(void) {
             if (links[i].used && g_frame - links[i].seen > 120) alive = 0;
         if (o >> 24 == 2 && alive && rd16(o + 0x1692) > 600) wr16(o + 0x1692, 600);
     }
+    lobby_vote_tick();
     if (role == 1 && g_frame % 6 == 0) {
         WmLobby l;
         wm_lobby(&l); /* keeps the countdown the beacon carries */
         send_beacon();
     }
     mp_frame();
+    if (wm_log && role && g_frame % 60 == 0 && (s16)rd16(0x021653BAu) == 6) {
+        extern u32 air_in, air_bytes;
+        WLOG("wm: f%u links", g_frame);
+        for (int i = 0; i < NLINK; i++)
+            if (links[i].used) WLOG(" %d:%u/%d", i, g_frame - links[i].seen, links[i].nout);
+        WLOG(" in %u frames %u bytes\n", air_in, air_bytes);
+        air_in = air_bytes = 0;
+    }
     for (int i = 0; i < NLINK; i++) { /* resend, acknowledge, notice 5 s of silence */
         Link *l = &links[i];
         if (!l->used || (role == 2 && i) || (role == 1 && !i)) continue;
@@ -978,6 +1108,8 @@ void wm_vblank(void) {
             else if (role == 2) lose_parent(0);
             continue;
         }
+        take_in_order(l, role == 1 ? i : 0);
+        if (!l->used) continue;
         link_flush(l);
         if (g_frame % 30 == (u32)i) keepalive(l);
     }
@@ -999,6 +1131,8 @@ enum { AIR_DS = 6 };
 u32 wm_ds_step(void); /* (test runs) the data-sharing step the race is at, 0 outside one */
 #define DS_RING 256
 #define DS_WINDOW 48
+#define DS_TUNE 30
+static u32 wm_ping(void) { extern NetRoom g_net_room; return g_net_room.rtt_ms; }
 
 static struct {
     int on;
@@ -1011,10 +1145,13 @@ static struct {
     struct {
         int known, delay;
         u32 node;           /* their carrier id, for the node's race results */
+        u32 rx_at;          /* the frame they were last heard */
         u32 have;           /* their records for steps < have */
         u32 acked;          /* what they have of ours */
         int slack_min;      /* how early their records came (steps before we needed them), this window */
         int our_slack;      /* how early ours reach them, as they last said */
+        int delay_now;      /* the input delay they run with (0: a version that does not say) */
+
         u8 rec[DS_RING][16];
     } m[16];
     u32 last_tx;
@@ -1027,12 +1164,68 @@ static struct {
      * empty from there on; until then whoever has more of their records passes them on */
     u32 end[16];
     u32 peer_have[16][16]; /* [member][racer]: how far each member has each racer's records */
+    /* tuning the delay: the least early ours came in this window and the one before, and the step the last
+     * change shows from (until then the reports still speak of the old delay) */
+    int low, lows[3];
+    u32 settle;
+    u32 delay_sum, delay_n; /* for the log */
+    /* the clocks: no two consoles count frames equally fast, and the one ahead costs the other a delay that
+     * grows all race (24.12.2026, a Go against a Mac: 8 to 20 frames). Each says its delay and how early the
+     * other's records come; from both sides' words comes who is ahead, and that one holds a frame back */
+    int hold;                    /* frames still to hold back */
+    u32 held, held_at, holds;
+    /* the record's +5 is said once (a driver or kart chosen; the game's 0x02053AB0 clears it when a step is given out):
+     * what found no record of its own waits here for the next one */
+    u8 once[8];
+    int nonce, once_taken;
 } ds;
 
 static int ds_my_aid(void) { return role == 1 ? 0 : my_aid; }
 static int ds_racing(void) { return ds.on; }
-static int ds_gone(int a) { return ds.end[a] || (role == 1 && ((ghosts >> a) & 1)); }
+static int ds_gone(int a) { return ds.end[a] || ((role == 1 || orphan) && ((ghosts >> a) & 1)); }
 static int ds_live(int a) { return a != ds_my_aid() && (ds.members & (1 << a)) && !ds_gone(a); }
+/* who names the step a racer's records end at: the host; without it the first of those still in */
+static int ds_leader(void) {
+    if (role == 1 || !(orphan || ds.end[0])) return 0;
+    for (int a = 1; a < 16; a++)
+        if (a == ds_my_aid() || ds_live(a)) return a;
+    return 0;
+}
+static int in_race(void) {
+    u32 res = rd32(0x021755FCu);
+    return ds.on && (s16)rd16(0x021653BAu) == 2 && !((res >> 22) == 8 && rd32(res + 0x4CC) == 1);
+}
+static int ds_others(void) {
+    int n = 0;
+    for (int a = 1; a < 16; a++) n += ds_live(a);
+    return n;
+}
+static int orphan_begin(void) {
+    if (orphan || !in_race() || !ds_others()) return 0;
+    orphan = 1, ghosts = 1, ghost_at[0] = g_frame;
+    links[0].used = 0;
+    for (int a = 1; a < 16; a++) ds.m[a].rx_at = g_frame;
+    WLOG("wm: the host left the race, the others race on\n");
+    return 1;
+}
+static void orphan_gone(int a) {
+    if (!ds_live(a)) return;
+    ghosts |= (u16)(1 << a), ghost_at[a] = g_frame;
+    WLOG("wm: racer %d left too\n", a);
+}
+static void orphan_left(u32 node) {
+    for (int a = 1; a < 16; a++)
+        if (ds.m[a].known && ds.m[a].node == node) orphan_gone(a);
+}
+/* what this player's leaving now does to the others (the LEAVE card says it): 0 they go on; 1 there is one other, who
+ * goes back to the menu too; 2 the host in a race: they finish it, then the group ends; 3 the group ends for them */
+int wm_leave_ends(void) {
+    int n = 0;
+    for (int a = 0; a < 16; a++) n += ds.on && ds_live(a);
+    if (n < 2) return 1;
+    if (!can_go_on() || (role == 1 && !in_race())) return 3;
+    return role == 1 ? 2 : 0;
+}
 
 static void ds_send(void) {
     u8 f[NET_AIR_MAX];
@@ -1087,6 +1280,7 @@ static void ds_send(void) {
         nr++;
     }
     f[pr] = (u8)nr;
+    if (p < NET_AIR_MAX) f[p++] = (u8)ds.delay; /* (earlier versions stop reading before it) */
     net_air_send(0, f, p);
     ds.last_tx = g_frame;
 }
@@ -1095,7 +1289,7 @@ static void ds_frame(u32 src, const u8 *f, int n) {
     if (!ds.on || n < 16 || get32(f + 1) != ds.group) return;
     int a = f[5], d = f[6], len = f[7];
     if (a > 15 || len != ds.len || a == ds_my_aid()) return;
-    ds.m[a].node = src;
+    ds.m[a].node = src, ds.m[a].rx_at = g_frame;
     if (a == 0 && role == 2) ds.members = get16(f + 8); /* the parent's word on who is in the set */
     u32 from = get32(f + 10);
     int cnt = f[14];
@@ -1137,7 +1331,10 @@ static void ds_frame(u32 src, const u8 *f, int n) {
             int ne = f[p++];
             for (int i = 0; i < ne && p + 5 <= n; i++, p += 5) {
                 int g = f[p];
-                if (a == 0 && g < 16 && g != ds_my_aid() && !ds.end[g]) {
+                int first = 1; /* without a host: the first of those still in */
+                while (first < 15 && first != ds_my_aid() && !ds_live(first)) first++;
+                if ((a == 0 || (role == 2 && a == first && (g == 0 || ds.end[0]))) && g < 16 && g != ds_my_aid() && !ds.end[g]) {
+                    if (g == 0 && !orphan) orphan_begin();
                     ds.end[g] = get32(f + p + 1) + 1;
                     WLOG("wm: racer %d left the race, empty input from step %u (we have %u)\n", g, ds.end[g] - 1,
                          ds.m[g].have);
@@ -1166,16 +1363,34 @@ static void ds_frame(u32 src, const u8 *f, int n) {
                 }
                 p += cnt * len;
             }
+            if (p < n) ds.m[a].delay_now = f[p];
         }
     }
 }
 
 static void ds_tick(void) {
-    if (ds.on && role == 1) /* a racer left: after half a second (stragglers in), the furthest anyone has their records */
-        for (int a = 1; a < NLINK; a++)
+    {   /* wfc.c */
+        void wfc_tick(int in_group);
+        void wfc_members(int my, int n, const u32 *nodes);
+        u32 nodes[8] = {0};
+        int n = __builtin_popcount(ds.members), my = ds_my_aid();
+        for (int a = 0; a < 8 && a < n; a++) nodes[a] = a == my ? net_console_id() : ds.m[a].node;
+        if (ds.on) wfc_members(my, n, nodes);
+        wfc_tick(ds.on);
+    }
+    if (orphan) {
+        for (int a = 1; a < 16; a++)
+            if (ds_live(a) && g_frame - ds.m[a].rx_at > 300) orphan_gone(a);
+        if (!ds.on || (s16)rd16(0x021653BAu) != 2 || !ds_others()) {
+            leaving_all = 1, lose_parent(0), leaving_all = 0; /* the race's screens are over, or nobody else is left */
+            return;
+        }
+    }
+    if (ds.on && ds_leader() == ds_my_aid()) /* a racer left: after half a second (stragglers in), the furthest anyone has their records */
+        for (int a = 0; a < 16; a++)
             if ((ghosts & (1 << a)) && !ds.end[a] && g_frame - ghost_at[a] >= 30) {
                 u32 e = ds.m[a].known ? ds.m[a].have : ds.step;
-                for (int x = 1; x < 16; x++)
+                for (int x = 0; x < 16; x++)
                     if (ds_live(x) && ds.peer_have[x][a] > e) e = ds.peer_have[x][a];
                 if (e < ds.step) e = ds.step;
                 ds.end[a] = e + 1;
@@ -1191,7 +1406,7 @@ static void ds_tick(void) {
         int n = 0;
         for (int pl = 1; pl <= 8; pl++)
             for (int i = 0; i < 8; i++)
-                if ((rd16(res + 0x50 + (u32)i * 0x8C) & 15) == pl && (ds.members & (1 << i)))
+                if ((wfc_place(i) ? wfc_place(i) : rd16(res + 0x50 + (u32)i * 0x8C) & 15) == pl && (ds.members & (1 << i)))
                     ids[n++] = i == ds_my_aid() ? 0 : ds.m[i].node;
         for (int i = 0; i < n; i++) /* ourselves: the id the node knows us by */
             if (!ids[i]) ids[i] = net_console_id();
@@ -1221,13 +1436,14 @@ void HLE_WmStartDataSharing(Cpu *c) {
     ds.members = role == 1 ? (u16)(c->r[2] & (1 | child_bitmap())) : 0; /* a child learns it from the parent */
     ds.delay = ds.delay0 = ds_pick_delay();
     ds.sent_upto = (u32)ds.delay;
+    ds.low = ds.lows[0] = ds.lows[1] = ds.lows[2] = 99;
     for (int a = 0; a < 16; a++) ds.m[a].slack_min = 999, ds.m[a].our_slack = 99;
     int me = ds_my_aid();
     ds.m[me].known = 1, ds.m[me].delay = ds.delay;
     wr16(info + 0x80E, (u16)c->r[2]);
     wr16(info + 0x810, (u16)ds.len);
     wr16(info + 0x81C, 1);
-    WLOG("wm: data sharing: %d-byte records, input delay %d frames, members %04X\n", ds.len, ds.delay, ds.members);
+    plat_log("wm: data sharing: %d-byte records, input delay %d frames (ping %u ms), members %04X\n", ds.len, ds.delay, wm_ping(), ds.members);
     c->r[0] = E_SUCCESS;
 }
 
@@ -1239,13 +1455,31 @@ void HLE_WmStepDataSharing(Cpu *c) {
         return;
     }
     net_poll();
+    int wfc_frozen(void);
+    if (wfc_frozen()) { /* wfc.c: our own keys at once, nobody else's; everybody "here" */
+        wr16(out + 0, ds.members), wr16(out + 2, ds.members);
+        for (int a = 0, p = 4; a < 16; a++)
+            if (ds.members & (1 << a))
+                for (int i = 0; i < ds.len; i++, p++) wr8(out + (u32)p, i == 6 ? 3 : a == ds_my_aid() ? rd8(send + (u32)i) : 0);
+        c->r[0] = E_SUCCESS;
+        return;
+    }
     /* our record for step + delay: when the delay grows the same input fills the new step too;
      * when it shrinks one input is left out (each is a record everyone gets, so all stay equal) */
     while (ds.sent_upto <= ds.step + (u32)ds.delay && ds.sent_upto < ds.step + DS_RING - DS_WINDOW) {
         u8 *r = ds.mine[ds.sent_upto % DS_RING];
         for (int i = 0; i < ds.len; i++) r[i] = rd8(send + (u32)i);
+        if (ds.len == 8) { /* the word said once goes into one record, no more and no less */
+            if (r[5] && !ds.once_taken && ds.nonce < 8) ds.once[ds.nonce++] = r[5], ds.once_taken = 1;
+            r[5] = ds.nonce ? ds.once[0] : 0;
+            if (ds.nonce) memmove(ds.once, ds.once + 1, (size_t)--ds.nonce);
+        }
         ds.sent_upto++;
     }
+    /* (a step asked for again after a wait, or one left out as the delay shrinks, makes no record: a choice made then
+     * was cleared by the game and never sent, the others had no driver for that racer, and the race crashed as it
+     * drew the kart: 3 of 12 races of three, 24.12.2026) */
+    if (ds.len == 8 && rd8(send + 5) && !ds.once_taken && ds.nonce < 8) ds.once[ds.nonce++] = rd8(send + 5), ds.once_taken = 1;
     int me = ds_my_aid();
     memcpy(ds.m[me].rec[ds.step % DS_RING], ds.mine[ds.step % DS_RING], 16);
     ds_send();
@@ -1254,6 +1488,11 @@ void HLE_WmStepDataSharing(Cpu *c) {
         if (a != me && (ds.members & (1 << a)) && !(ds.m[a].known && ds.step < ds.m[a].have) &&
             !(ds.end[a] && ds.step >= ds.end[a] - 1))
             ready = 0;
+    if (ready && ds.hold && ds.step % 8 == 0 && ds.held != ds.step) { /* a frame held back: spread out, not seen */
+        ds.hold--, ds.held = ds.step, ds.holds++;
+        c->r[0] = 5;
+        return;
+    }
     if (!ready) {
         if (ds.step) ds.waits++;
         c->r[0] = 5; /* NO_DATASET: the game tries again next frame */
@@ -1266,7 +1505,9 @@ void HLE_WmStepDataSharing(Cpu *c) {
     for (int a = 0; a < 16; a++) {
         if (!(mem & (1 << a))) continue;
         const u8 *r = a == me ? ds.m[me].rec[ds.step % DS_RING] : ds.m[a].rec[ds.step % DS_RING];
-        static const u8 empty[16];
+        /* no keys; +6 bits 0 and 1: "here" for either turn of the game's meeting at the start of each screen (its
+         * 0x02054754: the host waits for every racer's; with 0 the others stood there for good, 24.12.2026) */
+        static const u8 empty[16] = {0, 0, 0, 0, 0, 0, 3};
         if (a != me && ds.end[a] && ds.step >= ds.end[a] - 1) r = empty; /* left: no keys from here on */
         for (int i = 0; i < ds.len; i++) wr8(p + (u32)i, r[i]);
         p += (u32)ds.len;
@@ -1280,33 +1521,73 @@ void HLE_WmStepDataSharing(Cpu *c) {
         u32 karts = rd32(0x0217ACF8), h = 2166136261u;
         int racers = 0;
         for (int a = 0; a < 16; a++) racers += (mem >> a) & 1;
-        if (karts >> 24 == 2)
+        if (karts >> 24 == 2) {
             for (u32 k = 0; k < (u32)racers; k++)
                 for (u32 i = 0; i < 12; i += 4) h = (h ^ rd32(karts + k * 0x5A8 + 0x80 + i)) * 16777619u;
+            if (ds.step % 600 == 0) { /* every kart, the CPU's too, for comparing two consoles' logs */
+                char t[200];
+                int o = 0;
+                for (u32 k = 0; k < 8; k++)
+                    o += snprintf(t + o, sizeof t - (size_t)o, " %d,%d,%d", (s32)rd32(karts + k * 0x5A8 + 0x80) >> 12,
+                                  (s32)rd32(karts + k * 0x5A8 + 0x84) >> 12, (s32)rd32(karts + k * 0x5A8 + 0x88) >> 12);
+                plat_log("wm: ds step %u at%s\n", ds.step, t);
+            }
+        }
         ds.check_step = ds.step, ds.check_hash = h;
         ds.hist_step[(ds.step / 120) % 8] = ds.step, ds.hist_hash[(ds.step / 120) % 8] = h;
         if (wm_log) WLOG("wm: ds step %u karts %08X\n", ds.step, h);
     }
-    if (ds.step % 60 == 59) { /* the input delay follows the link: everyone's records just in time */
-        int worst = 99;
-        for (int a = 0; a < 16; a++)
-            if (ds_live(a) && ds.m[a].our_slack < worst) worst = ds.m[a].our_slack;
+    /* The input delay follows the link: as small as lets everyone's records come a step early. What the others
+     * report (ds_send: the least early of a window of DS_TUNE steps) is gathered over four windows, 2 s: a late
+     * record adds what it lacked at once; a margin beyond two steps on every record of the four goes at once
+     * too, however large (the start's guess from the round trip can be far off). Two, not one: closer, a
+     * network's jitter had the race waiting and the delay going up and down. */
+    for (int a = 0; a < 16; a++)
+        if (ds_live(a) && ds.m[a].our_slack < ds.low) ds.low = ds.m[a].our_slack;
+    ds.delay_sum += (u32)ds.delay, ds.delay_n++;
+    if (ds.step % DS_TUNE == DS_TUNE - 1) {
         int was = ds.delay;
-        if (worst < 1 && ds.delay < 20) ds.delay++;               /* someone waited for ours: more delay */
-        else if (worst > 3 && worst < 99 && ds.delay > 2) ds.delay--; /* ours come early: less */
-        if (ds.delay != was || (wm_log && ds.step % 600 == 599))
-            WLOG("wm: ds step %u: input delay %d -> %d (ours arrive %d steps early at worst; waited %u frames)\n",
-                 ds.step, was, ds.delay, worst, ds.waits);
+        if (ds.step >= ds.settle) {
+            int all = ds.low;
+            for (int i = 0; i < 3; i++)
+                if (ds.lows[i] < all) all = ds.lows[i];
+            if (ds.low < 1 && ds.delay < 20) ds.delay += ds.low > -2 ? 1 - ds.low : 3;
+            else if (all > 2 && all < 90 && ds.lows[2] < 90) ds.delay -= all - 2;
+            if (ds.delay > 20) ds.delay = 20;
+            if (ds.delay < 2) ds.delay = 2;
+        }
+        if (ds.delay != was) {
+            ds.settle = ds.step + (u32)(was > ds.delay ? was : ds.delay) * 2 + DS_TUNE;
+            plat_log("wm: ds step %u: input delay %d -> %d (ours arrive %d steps early at worst; waited %u frames)\n",
+                     ds.step, was, ds.delay, ds.low, ds.waits);
+        }
+        for (int i = 2; i > 0; i--) ds.lows[i] = ds.delay != was ? 99 : ds.lows[i - 1];
+        ds.lows[0] = ds.delay != was ? 99 : ds.low, ds.low = 99;
+        /* ahead of the slowest by this many steps: ours reach them early by (lag of theirs behind us) + our
+         * delay - the way, theirs reach us by - (that lag) + their delay - the way (the way the same) */
+        int ahead = 0;
+        for (int a = 0; a < 16; a++) {
+            if (!ds_live(a) || !ds.m[a].delay_now || ds.m[a].our_slack > 90 || ds.m[a].slack_min > 90) continue;
+            int x = ((ds.m[a].our_slack - ds.delay) - (ds.m[a].slack_min - ds.m[a].delay_now)) / 2;
+            if (x > ahead) ahead = x;
+        }
+        if (ahead >= 2 && !ds.hold && ds.step >= ds.held_at) ds.hold = ahead > 4 ? 4 : ahead - 1, ds.held_at = ds.step + 3 * DS_TUNE;
         for (int a = 0; a < 16; a++) ds.m[a].slack_min = 999;
     }
+    if (ds.step % 600 == 599) {
+        plat_log("wm: ds step %u: input delay %.1f frames on average, now %d; waited %u frames, held back %u; ping %u ms\n", ds.step,
+                 (float)ds.delay_sum / (float)ds.delay_n, ds.delay, ds.waits, ds.holds, wm_ping());
+        ds.delay_sum = ds.delay_n = 0;
+    }
     ds.step++;
+    ds.once_taken = 0; /* the game clears its word now */
     c->r[0] = E_SUCCESS;
 }
 
 void HLE_WmEndDataSharing(Cpu *c) {
     u32 info = c->r[0];
     if (info) wr16(info + 0x80E, 0), wr16(info + 0x81C, 0);
-    WLOG("wm: data sharing ends at step %u\n", ds.step);
+    plat_log("wm: data sharing ends at step %u, waited %u frames\n", ds.step, ds.waits);
     ds.on = 0;
     if (role == 1) drop_ghosts();
     c->r[0] = E_SUCCESS;
@@ -1371,11 +1652,49 @@ void wm_lobby(WmLobby *l) {
         l->players = 1 + connected_count();
         l->phase = !pp.entry ? LOBBY_SETTING_UP : l->players < 2 ? LOBBY_WAITING : LOBBY_READY;
         if (l->mode == 1 && l->phase == LOBBY_READY) {
-            u32 now = g_frame, left = l->players >= 8 ? 0 : 600 - (now - qa.since > 600 ? 600 : now - qa.since);
-            l->countdown = (int)((left + 59) / 60);
+            l->countdown = (int)((lobby_left() + 59) / 60);
         }
         qa.count = l->countdown;
     }
+    if (l->mode == 1 && (l->phase == LOBBY_READY || l->phase == LOBBY_IN_GROUP)) {
+        l->votes = role == 1;
+        for (int i = 0; role == 2 && i < 8; i++)
+            l->votes |= vote.who[i].id == links[0].node && vote.who[i].seen && g_frame - vote.who[i].seen < 180;
+        l->ready = vote.ready, l->waits = LOBBY_WAITS - vote.waits;
+    }
+}
+/* once a frame on the quick race's lobby: this player's word to the others, and the host's clock */
+static void lobby_vote_tick(void) {
+    if (!role || connect_blk || lobby_mode() != 1 || (s16)rd16(0x021653BAu) != 6 || qa.done) return;
+    if (g_frame % 30 == 0) {
+        u8 f[4] = {AIR_LOBBY, 1, (u8)vote.ready, (u8)vote.waits};
+        net_air_send(0, f, 4);
+    }
+    if (role != 1 || !pp.entry) return;
+    u32 n = (u32)connected_count(), waits = (u32)vote.waits;
+    int all = vote.ready;
+    for (int a = 1; a < NLINK; a++) {
+        if (!links[a].used) continue;
+        all &= wm_member_ready(links[a].node);
+        for (int i = 0; i < 8; i++)
+            if (vote.who[i].id == links[a].node && vote.who[i].seen) waits += (u32)vote.who[i].waits;
+    }
+    if (n > qa.last_n && lobby_left() < LOBBY_START) vote.deadline = g_frame + LOBBY_START; /* someone came in */
+    qa.last_n = n;
+    if (waits > vote.waits_seen) {
+        u32 left = lobby_left() + (waits - vote.waits_seen) * LOBBY_MORE;
+        vote.deadline = g_frame + (left < LOBBY_MOST ? left : LOBBY_MOST);
+    }
+    vote.waits_seen = waits;
+    if (n && (all || n >= 7) && lobby_left() > LOBBY_SOON) vote.deadline = g_frame + LOBBY_SOON;
+}
+static void lobby_vote_key(u32 edge) {
+    WmLobby l;
+    if (!(edge & 0x401)) return;
+    wm_lobby(&l);
+    if (!l.votes) return;
+    if (edge & 1) vote.ready = !vote.ready;
+    else if (l.waits > 0) vote.waits++, vote.ready = 0;
 }
 
 const char *wm_auto_banner(void) {
@@ -1479,13 +1798,13 @@ u32 wm_auto_keys(u32 k) {
         if (now - last_scan >= 60) return now % 40 < 4 ? 2u : 0u; /* off the list (the NORMAL screen): B back to it */
         return seen && now % 40 < 4 ? 1u : 0u; /* A on the first group of the list */
     }
+    if (mode == 1) lobby_vote_key(edge);
     if (role == 2) return 0; /* in the host's group: the host goes on */
     u32 n = (u32)connected_count();
     if (!pp.entry) { /* cut off: the race is being set up */
         qa.done = 1;
         return k;
     }
-    if (n != qa.last_n) qa.last_n = n, qa.since = now;
     if (n == 0 && mode == 3) { /* nearby, two hosts at once: the one with the higher id gives way */
         for (int i = 0; i < 8; i++)
             if (heard[i].seen && now - heard[i].seen < 30 && heard[i].node < net_console_id()) {
@@ -1496,8 +1815,10 @@ u32 wm_auto_keys(u32 k) {
     }
     if (n == 0) return 0;
     if (mode != 1) return edge & 1 ? 1u : 0u; /* the host's A: CUT OFF */
-    u32 left = n >= 7 ? 0 : 600 - (now - qa.since > 600 ? 600 : now - qa.since);
-    return left == 0 && now % 30 < 4 ? 1u : 0u;
+    return lobby_left() == 0 && qa.last_n && now % 30 < 4 ? 1u : 0u;
 }
 
 u32 wm_ds_step(void) { return ds.on ? ds.step : 0; }
+/* the racers of a network race (all of them people: the DS puts no CPU karts in one), 0 outside one */
+int wm_is_host(void) { return role == 1; }
+int wm_racers(void) { return ds.on ? __builtin_popcount(ds.members) : 0; }

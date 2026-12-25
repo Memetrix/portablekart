@@ -43,6 +43,8 @@ most 1400 bytes.
 
 - HELLO `mode`: 0 join or create the room `key`, 1 quick match, 2 create a new private room.
 - `key`: four symbols 0-15 (the game shows them as item icons; in text they are the letters A-P).
+  The high half of the first key byte is the game's network version (0 up to 0.2, 1 from 0.3): quick
+  match puts only equal versions together. A node that does not know this ignores the high halves.
 - The `secret` is 16 random bytes the console made once and keeps (`pk_id.bin`). The node derives
   the public player id as the first 8 bytes of SHA-256(secret) and stores SHA-256("pk-secret" +
   secret) to recognise the player again. A HELLO with a known public id and a different secret is

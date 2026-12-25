@@ -52,8 +52,14 @@ static struct {
 } cache[CACHE];
 static u32 cache_gen = ~0u;
 
+uintptr_t wfc_override(u32 a);
+extern int wfc_race;
 static uintptr_t lookup_fn(u32 a) {
     a &= ~1u;
+    if (UNLIKELY(wfc_race)) {
+        uintptr_t w = wfc_override(a);
+        if (w) return w;
+    }
     if (UNLIKELY(cache_gen != g_ovl_gen)) {
         memset(cache, 0, sizeof cache);
         cache_gen = g_ovl_gen;

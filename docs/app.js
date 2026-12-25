@@ -1,8 +1,8 @@
 (() => {
   const $ = id => document.getElementById(id);
-  const screen = $('screen'), input = $('dump'), progress = $('progress'), status = $('status'), cancel = $('cancel'), result = $('result'), save = $('save');
+  const screen = $('screen'), input = $('dump'), progress = $('progress'), status = $('status'), cancel = $('cancel'), result = $('result'), save = $('save'), put = $('put');
   const STAGES = ['Get the tools', 'Translate', 'Compile', 'Link and check'];
-  let builder = null, url = null, clock = 0, started = 0, stage = -1, from = 0;
+  let builder = null, files = null, putting = false, url = null, clock = 0, started = 0, stage = -1, from = 0;
 
   const pad = (n, k) => String(n).padStart(k, '0');
   const stamp = ms => Math.floor(ms / 60000) + ':' + pad(Math.floor(ms / 1000) % 60, 2) + '.' + pad(Math.floor(ms % 1000), 3);
@@ -14,7 +14,7 @@
     result.hidden = false; screen.classList.remove('hit'); void screen.offsetWidth; screen.classList.add('hit'); state('end');
   }
   function idle() { builder = null; clearInterval(clock); input.disabled = false; input.value = ''; cancel.hidden = true; progress.hidden = true; $('down').hidden = false; }
-  function clear() { result.hidden = true; save.hidden = true; $('times').tBodies[0].replaceChildren(); if (url) URL.revokeObjectURL(url); url = null; }
+  function clear() { result.hidden = true; save.hidden = put.hidden = true; files = null; $('times').tBodies[0].replaceChildren(); if (url) URL.revokeObjectURL(url); url = null; }
   function menu(text) { clear(); state('menu'); status.textContent = text; }
   function refuse(title, text) { $('times').tBodies[0].replaceChildren(); status.textContent = 'Nothing was built.'; show(title, text, 'denied'); }
 
@@ -64,15 +64,16 @@
     clock = setInterval(() => { $('clock').textContent = stamp(performance.now() - started); }, 67);
     report(0, 'Getting ready…');
     try {
-      const zipFile = await mine.run(rom), total = performance.now() - started;
+      files = await mine.run(rom);
+      const total = performance.now() - started;
       split();
-      url = URL.createObjectURL(zipFile);
-      save.href = url; save.download = 'PortableKart.zip'; save.hidden = false;
+      url = URL.createObjectURL(zip(files.map(([name, data]) => [HOME.join('/') + '/' + name, data])));
+      save.href = url; save.download = 'PortableKart.zip'; save.hidden = false; put.hidden = !window.showDirectoryPicker; save.className = put.hidden ? 'tape' : 'plain';
       row('Total', stamp(total)).className = 'sum';
       status.textContent = 'Built in ' + stamp(total).slice(0, -2);
-      show('Your PortableKart is ready', 'Save it, unzip it and copy the PSP folder to your memory card.', 'released');
+      show('Your PortableKart is ready', window.showDirectoryPicker ? 'Connect the PSP by USB, press the button and choose the PSP or its memory card. Or save the ZIP and copy it yourself.' : 'Save it, unzip it and copy the PSP folder to your PSP or its memory card.', 'released');
       idle();
-      save.focus({ preventScroll: true });
+      (put.hidden ? save : put).focus({ preventScroll: true });
     } catch (e) {
       mine.stop();
       idle();
@@ -81,14 +82,36 @@
     }
   }
 
+  // Written straight to the PSP, where the browser can.
+  put.addEventListener('click', async () => {
+    if (!files || putting) return;
+    let root;
+    try { root = await showDirectoryPicker({ id: 'psp', mode: 'readwrite' }); } catch (e) {
+      if (e.name !== 'AbortError') $('text').textContent = 'The browser did not open that folder. Save the ZIP instead.';
+      return;
+    }
+    putting = put.disabled = $('again').disabled = true;
+    progress.hidden = false; $('down').hidden = true;
+    try {
+      await putOnPsp(root, files, (percent, name) => { progress.value = percent; status.textContent = 'Writing ' + name + '… ' + percent + '%'; });
+      status.textContent = 'Written to ' + root.name;
+      $('text').textContent = 'It is on your PSP. Eject the drive on the computer, then leave USB mode and start PortableKart from the Game menu.';
+    } catch (e) {
+      status.textContent = 'Not written.';
+      $('text').textContent = e.name === 'NotPsp' ? e.message : e.name === 'QuotaExceededError' ? 'There is not enough space. The game needs about 40 MB.' : 'The game could not be written. Check the cable and try again, or save the ZIP.';
+    }
+    putting = put.disabled = $('again').disabled = false;
+    progress.hidden = true; $('down').hidden = false;
+  });
+
   input.addEventListener('change', () => start(input.files[0]));
   $('again').addEventListener('click', () => { menu('Ready when you are.'); input.focus({ preventScroll: true }); });
   cancel.addEventListener('click', () => { if (builder) builder.stop(); });
-  window.addEventListener('beforeunload', e => { if (builder) e.preventDefault(); });
+  window.addEventListener('beforeunload', e => { if (builder || putting) e.preventDefault(); });
   // a file dropped anywhere on the page never replaces the page
   let over = 0;
   addEventListener('dragenter', e => { e.preventDefault(); over++; if (!builder) screen.classList.add('drop'); });
   addEventListener('dragleave', () => { if (--over <= 0) { over = 0; screen.classList.remove('drop'); } });
   addEventListener('dragover', e => e.preventDefault());
-  addEventListener('drop', e => { e.preventDefault(); over = 0; screen.classList.remove('drop'); if (!builder && e.dataTransfer.files[0]) { scrollTo(0, 0); start(e.dataTransfer.files[0]); } });
+  addEventListener('drop', e => { e.preventDefault(); over = 0; screen.classList.remove('drop'); if (!builder && !putting && e.dataTransfer.files[0]) { scrollTo(0, 0); start(e.dataTransfer.files[0]); } });
 })();

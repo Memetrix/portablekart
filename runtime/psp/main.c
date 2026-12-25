@@ -107,6 +107,11 @@ static u32 log_head, log_written; /* free-running byte counts: added / already i
 
 static void log_file_write(const char *buf, int n) {
     if (!log_path[0]) snprintf(log_path, sizeof log_path, "%s/mkds.log", game_dir);
+    if (log_fresh) { /* the last two sessions' logs stay: mkds_1.log, mkds_2.log */
+        char one[300], two[300];
+        snprintf(one, sizeof one, "%s/mkds_1.log", game_dir), snprintf(two, sizeof two, "%s/mkds_2.log", game_dir);
+        sceIoRemove(two), sceIoRename(one, two), sceIoRename(log_path, one);
+    }
     SceUID fd = sceIoOpen(log_path, PSP_O_WRONLY | PSP_O_CREAT | (log_fresh ? PSP_O_TRUNC : PSP_O_APPEND), 0777);
     log_fresh = 0;
     if (fd >= 0) {
@@ -159,6 +164,9 @@ void plat_log(const char *fmt, ...) {
     int n = vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     if (n <= 0) return;
+#ifdef UI_MONKEY /* a long walk's log: without the per-second reports */
+    if (g_frame > 600 && (buf[0] == ' ' || !strncmp(buf, "frame", 5) || !strncmp(buf, "snd", 3) || !strncmp(buf, "game", 4) || !strncmp(buf, "image", 5) || !strncmp(buf, "scene", 5) || !strncmp(buf, "heap at", 7) || !strncmp(buf, "gx", 2) || !strncmp(buf, "ipc", 3))) return;
+#endif
     if (n > (int)sizeof buf - 1) n = sizeof buf - 1;
     log_put(buf, n);
 }
@@ -668,6 +676,10 @@ void plat_clock(u32 *y, u32 *mo, u32 *d, u32 *dow, u32 *h, u32 *mi, u32 *s) {
 static u32 *auto_frames, *auto_keys;
 static s32 *auto_until; /* -1 a fixed step, else the main menu cursor value it waits for */
 
+/* keys from 80000000 on: the PSP's own buttons (a script that presses ○, whatever it means there) */
+u32 ui_map_buttons(u32 b, int lx, int ly);
+static u32 auto_key(u32 k) { return k >> 31 ? ui_map_buttons(k & 0xFFFFFF, 128, 128) : k; }
+
 static void autoplay_load(void) {
     auto_n = 0;
     char path[300];
@@ -738,9 +750,9 @@ u32 plat_keys(void) {
                     continue;
                 }
                 seen = g_frame;
-                return wm_auto_keys(ui_filter_keys(el % 30 < 6 ? auto_keys[step] : 0));
+                return wm_auto_keys(ui_filter_keys(el % 30 < 6 ? auto_key(auto_keys[step]) : 0));
             }
-            if (el < auto_frames[step]) return wm_auto_keys(ui_filter_keys(auto_keys[step]));
+            if (el < auto_frames[step]) return wm_auto_keys(ui_filter_keys(auto_key(auto_keys[step])));
             start += auto_frames[step], step++;
         }
         /* mkds_autopilot: after the script the race drives itself (emulator runs of whole races) */
@@ -751,6 +763,14 @@ u32 plat_keys(void) {
         if (g_cpu_player) return wm_auto_keys(autodrive_keys()); /* the game's CPU drives; A through results and menus */
         if (ap) return ui_autopilot_keys();
     }
+#ifdef UI_MONKEY
+    {
+        static int mk = -1;
+        u32 ui_monkey_keys(u32 seed);
+        if (mk < 0) mk = (int)read_number_file("mkds_monkey");
+        if (mk > 0) return wm_auto_keys(ui_filter_keys(ui_monkey_keys((u32)mk)));
+    }
+#endif
     static int init;
     if (!init) {
         sceCtrlSetSamplingCycle(0);
