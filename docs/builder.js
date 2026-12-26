@@ -85,32 +85,38 @@ class Builder {
     const queue = units.slice().sort((a, b) => weight(b) - weight(a));
     const all = units.reduce((s, n) => s + weight(n), 0);
     const cores = navigator.hardwareConcurrency || 4;
-    const memory = navigator.deviceMemory || 8;
-    // (a phone or tablet closes a page that takes too much memory, and one file can take 800 MB: one at a time there)
+    const memory = navigator.deviceMemory || 8; // (GB; Firefox and Safari do not say)
+    // (a phone or tablet closes a page that takes too much memory, and one file can take 800 MB: one at a time there.
+    // A computer that runs out of memory swaps and hardly moves, so six files at once only where there is plenty.)
     const hand = /iPhone|iPad|Android/.test(navigator.userAgent) || /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
-    const lanes = Math.max(1, Math.min(hand ? 1 : memory <= 4 ? 2 : 6, cores - 1, queue.length));
+    const lanes = Math.max(1, Math.min(hand || memory <= 4 ? 1 : memory <= 8 ? 3 : 6, cores - 1, queue.length));
     const headers = Object.fromEntries(Object.entries(kit).filter(([k]) => /^(gi|si|gen_h)\//.test(k)));
     headers['gen/funcs.h'] = gen['funcs.h'];
     const objects = {};
-    let built = 0;
-    const label = () => 'Compiling, ' + Object.keys(objects).length + ' of ' + units.length + '…';
+    const part = {}, failed = []; // (part: how far each file is, 0 to 1)
+    let heard = performance.now();
+    const label = () => performance.now() - heard > 180e3
+      ? 'No sign of progress for ' + Math.floor((performance.now() - heard) / 60e3) + ' minutes. This device may be short of memory: close other tabs and programs, or try another computer.'
+      : 'Compiling, ' + Object.keys(objects).length + ' of ' + units.length + '…';
     const info = () => ({ done: Object.keys(objects).length, lanes: Math.min(lanes, units.length - Object.keys(objects).length) });
-    say(35, label(), info());
+    const tell = () => say(35 + 57 * units.reduce((s, n) => s + weight(n) * (part[n] || 0), 0) / all, label(), info());
+    const compile = async n => {
+      const input = { name: n, source: gen[n], headers, cc1: wasm.cc1, as: wasm.as };
+      objects[n] = await this.job('compile-worker.js', input, [], f => { heard = performance.now(); part[n] = Math.max(part[n] || 0, f); tell(); });
+      heard = performance.now(); part[n] = 1; tell();
+    };
+    tell();
     const lane = async () => {
       while (queue.length) {
         const n = queue.shift();
-        const input = { name: n, source: gen[n], headers, cc1: wasm.cc1, as: wasm.as };
-        try {
-          objects[n] = await this.job('compile-worker.js', input);
-        } catch (e) {
-          if (this.stopped) throw e;
-          objects[n] = await this.job('compile-worker.js', input); // (a worker short of memory: once more)
-        }
-        built += weight(n);
-        say(35 + 57 * built / all, label(), info());
+        try { await compile(n); } catch (e) { if (this.stopped) throw e; failed.push(n); }
       }
     };
-    await Promise.all(Array.from({ length: lanes }, lane));
+    const watch = setInterval(() => { if (this.stopped) clearInterval(watch); else tell(); }, 10e3);
+    try {
+      await Promise.all(Array.from({ length: lanes }, lane));
+      for (const n of failed) await compile(n); // (a worker short of memory: once more, alone)
+    } finally { clearInterval(watch); }
 
     // 4. link and pack
     say(93, 'Linking…');
