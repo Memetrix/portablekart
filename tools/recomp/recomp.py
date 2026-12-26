@@ -24,6 +24,19 @@ from cpu import REG, COND, hexc  # noqa: E402
 OVERLAYS = {1: "ov1"}
 
 
+SHARED = {}
+
+
+def shared(s):
+    """The one copy of a register or flag set (never changed in place). There are few different ones and millions of
+    uses; with a set for each, the browser builder took more memory than a phone gives a page."""
+    s = frozenset(s)
+    return SHARED.setdefault(s, s)
+
+
+NONE = shared(())
+
+
 class Space:
     """A set of memory segments that can be executed together (static code + at most one overlay)."""
 
@@ -169,12 +182,13 @@ def traverse_new(space, addr, thumb, entries, asked):
         if ins is None:
             f.bad.append((a, "outside code"))
             continue
+        ins.fuse, ins.fdef, ins.wregs = shared(ins.fuse), shared(ins.fdef), shared(ins.wregs)
         f.insns[a] = ins
         succ = []
         # `mov lr, pc` + `bx rX` (ARMv4 indirect call)
         if ins.kind == "jreg" and not th and ins.treg is not None and space.mem(a - 4, 4) == 0xE1A0E00F:
             ins.kind = "callr"
-            ins.wregs = {14}
+            ins.wregs = shared({14})
         if ins.kind == "jreg" and th and ins.cond == 14:
             sw = thumb_switch(space, ins)
             if sw:
@@ -242,8 +256,8 @@ def preds_of(f):
 
 def flag_liveness(f):
     """live_out[a] = flags that may be read after instruction a (before being redefined)."""
-    live_in = {a: set() for a in f.insns}
-    live_out = {a: set() for a in f.insns}
+    live_in = {a: NONE for a in f.insns}
+    live_out = {a: NONE for a in f.insns}
     changed = True
     order = sorted(f.insns, reverse=True)
     while changed:
@@ -260,7 +274,7 @@ def flag_liveness(f):
             if ins.sys:
                 new_in |= cpu.NZCV
             if out != live_out[a] or new_in != live_in[a]:
-                live_out[a], live_in[a] = out, new_in
+                live_out[a], live_in[a] = shared(out), shared(new_in)
                 changed = True
     return live_out
 
@@ -420,13 +434,13 @@ def live_static(f, flive):
         if ins.kind in ("call", "b") and not (ins.sys):
             ask.append(a)
         else:
-            reads[a] = insn_reads(f, ins, flive[a], None, None)
+            reads[a] = shared(insn_reads(f, ins, flive[a], None, None))
     defs = {}
     for a, ins in f.insns.items():
         d = set(ins.wregs)
         if ins.kind in ("call", "callr"):
             d |= {0, 1, 2, 3, 12, 14}
-        defs[a] = d if ins.cond == 14 else set()
+        defs[a] = shared(d) if ins.cond == 14 else NONE
     # a conditional write completed by the opposite condition shortly before it (movne r6 / moveq r6,
     # flags unchanged in between, straight-line code) writes the register either way
     for b, ins in f.insns.items():
@@ -442,7 +456,7 @@ def live_static(f, flive):
             if prv.kind != "seq":
                 break
             if prv.cond == (ins.cond ^ 1):
-                defs[b] = defs[b] | (prv.wregs & ins.wregs)
+                defs[b] = shared(defs[b] | (prv.wregs & ins.wregs))
             if prv.fdef and prv.cond == 14:
                 break
     return preds, reads, ask, defs
@@ -457,8 +471,8 @@ def reg_liveness(f, flive, args, st=None):
     # an instruction that falls into another function's entry: that function's arguments (and the r4-r12
     # it reads on entry) are read after it
     fall = {k[1]: args(t & ~1, True) | {13} for k, (t, _) in f.tail.items() if isinstance(k, tuple) and k[0] == "fall"}
-    live_in = {a: set() for a in f.insns}
-    live_out = {a: set() for a in f.insns}
+    live_in = {a: NONE for a in f.insns}
+    live_out = {a: NONE for a in f.insns}
     work = list(f.insns)
     while work:
         a = work.pop()
@@ -466,9 +480,9 @@ def reg_liveness(f, flive, args, st=None):
         for s in f.succ.get(a, []):
             out |= live_in.get(s, set())
         new_in = reads[a] | (out - defs[a])
-        live_out[a] = out
+        live_out[a] = shared(out)
         if new_in != live_in[a]:
-            live_in[a] = new_in
+            live_in[a] = shared(new_in)
             work.extend(preds.get(a, []))
     return live_in, live_out
 
@@ -510,7 +524,9 @@ def native_analysis(result):
                 seen[(t, tail)] = v
                 return v
 
-            r = reg_liveness(f, flives[a], ask, statics[a])
+            li, lo = reg_liveness(f, flives[a], ask, statics[a])
+            # (only what is asked for below is kept: live-ins at the entry, live-outs of the calls)
+            r = ({f.addr: li.get(f.addr, NONE)}, {k: lo[k] for k, ins in f.insns.items() if ins.kind == "call"})
             kept[a] = (seen, r)
             return r
         return run
@@ -1220,6 +1236,9 @@ def main():
             break
         print(f"static module again: {len(cross_strong['main'])} entries called from overlays, "
               f"{len(cross_weak['main'])} pointers in overlay data")
+
+    TRAVERSED.clear()  # (discovery is over; what it kept of earlier rounds would stay in memory)
+    PLAUSIBLE.clear()
 
     # every direct call or tail branch of code reached from certain entries must land on a function
     # of the space that holds its target (a miss is a FATAL "no recompiled function" the first time
