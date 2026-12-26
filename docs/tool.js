@@ -1,5 +1,6 @@
 // Runs one of the command line tools (built with Emscripten) once on an in-memory file system.
-async function runTool(name, module, files, args, output) {
+// onWrite(fd, bytes) hears what the tool writes while it runs.
+async function runTool(name, module, files, args, output, onWrite) {
   importScripts('tools/' + name + '.js');
   const said = [];
   const tool = await self.createTool({
@@ -13,6 +14,10 @@ async function runTool(name, module, files, args, output) {
     tool.FS.writeFile('/w/' + path, data);
   }
   tool.FS.chdir('/w');
+  if (onWrite) {
+    const write = tool.FS.write;
+    tool.FS.write = (stream, buffer, offset, length, ...rest) => { onWrite(stream.fd, length); return write(stream, buffer, offset, length, ...rest); };
+  }
   const code = tool.callMain(args);
   if (code) throw new Error(name + ' failed (' + code + '): ' + said.slice(0, 5).join(' | '));
   return tool.FS.readFile('/w/' + output);

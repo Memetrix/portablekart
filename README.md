@@ -11,7 +11,7 @@ Choose your dump, wait a few minutes and write the game straight to your PSP, or
 ## What you need
 
 - An unmodified dump of the first USA release: game code `AMCE`, version 0, 32 MB, SHA-1 `691e00d9a5dd80b04f80cc7559503e8b06848785`. Other regions don't work.
-- A computer with a recent Chrome, Edge or Safari. Firefox works too but can take 20 minutes.
+- A computer with a recent Chrome, Edge or Safari. Firefox works too, more slowly.
 - A PSP with custom firmware, or PPSSPP. The PSP-1000 is supported as an experiment, see below.
 
 Chrome and Edge on a computer write the game straight to a PSP connected by USB: press **Write to the PSP** and choose the memory card, or the PSP Go's own storage. In other browsers save the ZIP, unzip it and copy its `PSP` folder there. Your saves and settings stay.
