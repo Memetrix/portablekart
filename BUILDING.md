@@ -13,7 +13,11 @@ make -j8 psp
 
 Everything under `extracted/` and `build/` comes from the game. Don't publish it.
 
+## PortableKart Nitro
+
+The variant for the CTGP Nitro 1.1.0 mod is this tree with [nitro/port.patch](nitro/port.patch): the mod moves the program's data, so many addresses differ, and its menus have other classes. Put your own image with the mod in `rom/nitro.nds` and run `tools/web/nitro.sh`; the game is then in `build/nitro/build/psp`. After a change to the plain game check that the patch still applies.
+
 ## The browser builder
 
-- `docs/` is the page. `tools/web/toolchain.sh` makes `docs/tools/`, `tools/web/kit.sh` makes `docs/kit/` and `docs/config.js`.
+- `docs/` is the page. `tools/web/toolchain.sh` makes `docs/tools/`, `tools/web/kit.sh` makes `docs/kit/` and `docs/config.js` from both games (run `tools/web/nitro.sh` first).
 - `node tools/web/test-page.cjs chrome rom/mkds.nds` runs the whole page in a browser (needs Playwright).

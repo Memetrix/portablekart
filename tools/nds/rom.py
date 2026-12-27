@@ -14,6 +14,13 @@ import sys
 
 # Mario Kart DS (USA), the only image this project targets.
 MKDS_USA_SHA1 = "691e00d9a5dd80b04f80cc7559503e8b06848785"
+# The same game with the CTGP Nitro 1.1.0 mod, as its players have it (built with nitro/port.patch).
+NITRO_SHA1 = "7d8f153791fb55acc766907cf5a911090a1c0e7a"
+# Seven of the mod's hooks change sp or return past their call, which the recompiler's calls cannot express: the
+# same jumps in a form it can (address, the mod's word, ours). runtime/src/frame.c does it for the interpreter.
+NITRO_EDITS = [(0x02062468, 0xEB05E0E9, 0xEA05E0E9), (0x020BC3B0, 0xEB0478A5, 0xEA0478A5), (0x020BC3C4, 0xEB0478A9, 0xEA0478A9),
+               (0x021DA460, 0xE24DD004, 0xE1A00000), (0x021DA66C, 0xE12FFF1E, 0xEAFB8750), (0x021DA678, 0xE12FFF1E, 0xEAFB8753),
+               (0x021DA778, 0xE28DD004, 0xE1A00000)]
 
 NITROCODE = 0xDEC00621
 
@@ -166,11 +173,22 @@ class Rom:
         return self.data[s:e]
 
 
+def edited(sha1, addr, body):
+    if sha1 != NITRO_SHA1:
+        return body
+    body = bytearray(body)
+    for at, old, new in NITRO_EDITS:
+        if addr <= at < addr + len(body):
+            assert u32(body, at - addr) == old, f"{at:08X}"
+            struct.pack_into("<I", body, at - addr, new)
+    return bytes(body)
+
+
 def main():
     rom = Rom(sys.argv[1])
     out = sys.argv[2]
     print(f"{rom.title} {rom.gamecode} sha1 {rom.sha1}")
-    if rom.sha1 != MKDS_USA_SHA1:
+    if rom.sha1 not in (MKDS_USA_SHA1, NITRO_SHA1):
         print("warning: not the Mario Kart DS (USA) image this project targets")
     os.makedirs(f"{out}/code", exist_ok=True)
     meta = {"sha1": rom.sha1, "arm9_entry": rom.arm9_entry, "segments": [], "overlays": []}
@@ -178,7 +196,7 @@ def main():
     meta["module_params"] = {k: v for k, v in mp.items()}
     for name, addr, body, bss in rom.arm9_segments():
         with open(f"{out}/code/{name}.bin", "wb") as f:
-            f.write(body)
+            f.write(edited(rom.sha1, addr, body))
         meta["segments"].append({"name": name, "addr": addr, "size": len(body), "bss": bss})
         print(f"  {name:16s} {addr:08X} size {len(body):7X} bss {bss:6X}")
     for ov in rom.overlays9():

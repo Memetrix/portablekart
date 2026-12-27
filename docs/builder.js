@@ -51,22 +51,23 @@ class Builder {
     return out;
   }
 
-  async run(rom) {
+  // game: which of PK.games the dump is
+  async run(rom, game) {
     const cancelled = new Promise((_, reject) => { this.abort = reject; });
     cancelled.catch(() => {});
-    return Promise.race([this.build(rom), cancelled]);
+    return Promise.race([this.build(rom, game), cancelled]);
   }
 
-  async build(rom) {
+  async build(rom, game) {
     const say = this.onProgress;
     // 1. the tools
-    const names = Object.keys(PK.files).filter(n => !n.startsWith('pyodide/'));
+    const names = Object.keys(PK.files).filter(n => !n.startsWith('kit/') || n === game.kit);
     const total = names.reduce((s, n) => s + PK.files[n][0], 0);
     let got = 0;
     say(0, 'Getting the tools…');
     const parts = await Promise.all(names.map(n => this.load(n, k => { got += k; say(8 * got / total, 'Getting the tools…'); })));
     const file = Object.fromEntries(names.map((n, i) => [n, parts[i]]));
-    const kit = untar(await gunzip(file['kit/kit.tar.gz']));
+    const kit = untar(await gunzip(file[game.kit]));
     const wasm = {};
     for (const t of ['cc1', 'as', 'ld', 'fixup', 'strip']) wasm[t] = await WebAssembly.compile(file['tools/' + t + '.wasm']);
 
@@ -127,7 +128,7 @@ class Builder {
     say(97, 'Packing…');
     const eboot = packPbp([kit['pack/PARAM.SFO'], kit['pack/ICON0.PNG'], null, null, kit['pack/PIC1.PNG'], null, elf, null]);
     const sha = await hex('SHA-256', eboot);
-    if (sha !== PK.eboot) throw new Error('The finished program does not match the release (' + sha.slice(0, 12) + '). Reload the page and try again.');
+    if (sha !== game.eboot) throw new Error('The finished program does not match the release (' + sha.slice(0, 12) + '). Reload the page and try again.');
     return [['EBOOT.PBP', eboot], ['net.prx', kit['pack/net.prx']], ['pk_nodes.txt', kit['pack/pk_nodes.txt']], ['mkds.nds', rom]];
   }
 }
@@ -167,11 +168,12 @@ function packPbp(parts) {
 const CRC = (() => { const t = new Uint32Array(256); for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ c >>> 1 : c >>> 1; t[i] = c; } return t; })();
 function crc32(b) { let c = ~0; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ c >>> 8; return ~c >>> 0; }
 
-const HOME = ['PSP', 'GAME', 'PORTABLEKART'];
+const home = game => ['PSP', 'GAME', game.folder];
 
 // The finished game put straight on the PSP or its memory card: the root, or the PSP or GAME folder in it, was chosen.
 // Only the game's own files are written, each swapped in whole; saves, settings and an edited server list stay.
-async function putOnPsp(root, files, say) {
+async function putOnPsp(root, game, files, say) {
+  const HOME = home(game);
   let dir = root, at = 1;
   try {
     dir = await root.getDirectoryHandle('PSP'); // (first: a card can be called PSP too)
