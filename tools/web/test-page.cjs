@@ -2,7 +2,7 @@
 // URL_=https://... tests a published page. Results: shots/, out-<browser>.zip
 const {chromium,firefox,webkit}=require('playwright');const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto');
 const [,,eng,dump,mode]=process.argv;fs.mkdirSync('shots',{recursive:true});const root=process.env.SITE||__dirname+'/../../docs';
-const T={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm','.json':'application/json','.png':'image/png'};
+const T={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm','.json':'application/json','.png':'image/png','.css':'text/css','.svg':'image/svg+xml','.webp':'image/webp'};
 (async()=>{
  let srv,base=process.env.URL_;const reqs=[];
  if(!base){srv=http.createServer((q,r)=>{const p=path.join(root,decodeURIComponent(q.url.split('?')[0]).replace(/\/$/,'/index.html'));fs.readFile(p,(e,d)=>{if(e){r.writeHead(404);r.end();return}r.writeHead(200,{'content-type':T[path.extname(p)]||'application/octet-stream'});r.end(d)})});await new Promise(k=>srv.listen(0,'127.0.0.1',k));base='http://127.0.0.1:'+srv.address().port+'/';}

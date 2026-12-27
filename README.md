@@ -11,6 +11,7 @@ Choose your dump, wait a few minutes and write the game straight to your PSP, or
 ## What you need
 
 - An unmodified dump of the first USA release: game code `AMCE`, version 0, 32 MB, SHA-1 `691e00d9a5dd80b04f80cc7559503e8b06848785`. Other regions don't work.
+- Or that game with [CTGP Nitro](https://dshack.org) 1.1.0 already in it, SHA-1 `7d8f153791fb55acc766907cf5a911090a1c0e7a`: the page then builds PortableKart Nitro, a separate game with the mod's tracks. The mod itself is not here.
 - A computer with a recent Chrome, Edge or Safari. Firefox works too, more slowly.
 - A PSP with custom firmware, or PPSSPP. The PSP-1000 is supported as an experiment, see below.
 
@@ -22,6 +23,7 @@ Chrome and Edge on a computer write the game straight to a PSP connected by USB:
 - 16:9 with the race HUD in the corners and a track map, menus on one screen
 - Music and sound effects
 - Saves
+- CTGP Nitro 1.1.0, as a game of its own: all 26 cups on one screen in Grand Prix, Time Trials and VS, twelve battle arenas, the mod's drivers' second looks
 - Balloon Battle's microphone: blow into the PSP-3000's or the PSP Go's, or hold SELECT
 - Multiplayer for up to eight, online through a lobby server or nearby (ad hoc). Your own kart answers at once however far away the others are. The [server](server/README.md) is here, so anyone can run one.
 
@@ -34,9 +36,11 @@ Chrome and Edge on a computer write the game straight to a PSP connected by USB:
 
 Report problems in [Issues](https://github.com/Memetrix/portablekart/issues) with your console or PPSSPP version and what happened. Please don't post, ask for or link to dumps or finished builds: a finished build contains the game.
 
+- PortableKart Nitro is new. On a real PSP Go only some of its Grand Prix and VS races have been played. Its online races have been tested with two copies on a computer. It never shares a group with the plain game.
+
 ## How the page builds it
 
-1. It checks the dump's SHA-1.
+1. It checks the dump's SHA-1, which also tells the plain game from the one with CTGP Nitro.
 2. The recompiler (`tools/recomp`, Python) reads the program from the dump and writes C.
 3. GCC for the PSP, itself compiled to WebAssembly, compiles that C. Only the 1,800 functions that do nearly all the work are compiled. The other 8,200 stay in the dump and a small interpreter runs them.
 4. The result is linked with the port's own code from this repository and packed.

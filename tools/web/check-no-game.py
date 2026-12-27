@@ -1,9 +1,11 @@
 """Looks for pieces of the game in what is published: every file (archives unpacked) against your dump and its
-unpacked program, 16 bytes at a time.   python3 tools/web/check-no-game.py rom/mkds.nds extracted/code"""
+unpacked program, 16 bytes at a time.   python3 tools/web/check-no-game.py rom/mkds.nds extracted/code [rom/nitro.nds build/nitro/extracted/code]"""
 import glob, gzip, io, os, subprocess, sys, tarfile, zipfile
 import numpy as np
 
-hay = [("dump", open(sys.argv[1], "rb").read())] + [(os.path.basename(f), open(f, "rb").read()) for f in glob.glob(sys.argv[2] + "/*.bin")]
+hay = []
+for rom, code in zip(sys.argv[1::2], sys.argv[2::2]):
+    hay += [(rom, open(rom, "rb").read())] + [(f, open(f, "rb").read()) for f in glob.glob(code + "/*.bin")]
 index = [(n, h, np.unique(np.concatenate([np.frombuffer(h[o:o + (len(h) - o) // 8 * 8], "<u8") for o in range(8)]))) for n, h in hay]
 
 
