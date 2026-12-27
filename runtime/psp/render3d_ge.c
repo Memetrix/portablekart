@@ -45,6 +45,7 @@ typedef struct TexEntry {
     void *data;
     u32 *clut;             /* 8888 CLUT, NULL for direct formats */
     int clut_n;
+    int nmip;              /* smaller copies after the texture itself (tex_palettize), 0: none */
     int smooth;            /* a smooth 2x copy (the race's 3D lettering): drawn with the linear filter */
     u32 used;              /* frame last used */
     u32 bytes;
@@ -67,6 +68,7 @@ u32 r3d_ge_tex_generation(void) { return tex_gen; }
  * frame): 4x4-compressed and direct-colour textures as 5551, exact for the DS's 15-bit colours and
  * 1-bit alpha, half the bytes of 8888; every texture swizzled. mkds_tex_32 / mkds_tex_noswz undo. */
 int g_tex_32, g_tex_noswz;
+int g_tex_nopal, g_tex_nomip, g_tex_lod; /* A/B (mkds_tex_nopal, mkds_tex_nomip): 4x4 textures left as 5551; no smaller copies; mkds_tex_lod: that copy only */
 
 static void swizzle(u8 *out, const u8 *in, u32 wbytes, u32 h) {
     u32 *dst = (u32 *)out;
@@ -212,6 +214,97 @@ static void tex_mirror(u32 *d, int bw, int bpp, int w, int h, int gw, int gh) {
     for (int y = h; y < gh; y++) memcpy(p + y * bw * bpp, p + (2 * h - 1 - y) * bw * bpp, (size_t)gw * bpp);
 }
 
+/* A 4x4-compressed texture just converted to 5551 (still plain, on the heap) as T4 or T8 when it has at most
+ * 16 or 256 colours: the same colours in a quarter or half of the bytes, for the GE's 8 KB texture cache.
+ * COLOR CIRCUIT's road (CTGP Nitro, 256 x 256, two colours) missed it ~50-100 thousand times a frame and took the
+ * GE to 17-24 ms. Large opaque ones of at most 8 colours (that road, repeated or clamped) also get smaller copies, averaged,
+ * drawn where the texture shrinks (tex_bind). Small textures fit the cache as they are. */
+static u32 palettized_n, mipped_n;
+static void tex_palettize(TexEntry *e) {
+    int w = e->w, h = e->h, n = 0, opaque = 1;
+    if (g_tex_nopal || e->psm != GU_PSM_5551 || e->bw != w || w * h < 64 * 64) return;
+    const u16 *src = e->data;
+    static u16 key[1024], idx[1024]; /* colour -> index, open addressing; idx is index + 1 */
+    u16 pal[256];
+    memset(idx, 0, sizeof idx);
+    u8 *out = memalign(64, (size_t)w * h);
+    if (!out) return;
+    u32 last = ~0u, li = 0;
+    for (int i = 0; i < w * h; i++) {
+        u32 c = src[i];
+        if (c != last) {
+            u32 k = (c * 40503u >> 6) & 1023;
+            while (idx[k] && key[k] != c) k = (k + 1) & 1023;
+            if (!idx[k]) {
+                if (n == 256) { /* too many colours: stays 5551 */
+                    free(out);
+                    return;
+                }
+                key[k] = (u16)c, pal[n] = (u16)c, idx[k] = (u16)++n;
+                if (!(c & 0x8000)) opaque = 0;
+            }
+            last = c, li = idx[k] - 1u;
+        }
+        out[i] = (u8)li;
+    }
+    int t4 = n <= 16, nmip = 0;
+    if (n <= 8 && opaque && w * h >= 256 * 256 && !g_tex_nomip && !g_tex_noswz && !g_tex_ram)
+        while (nmip < 4 && (w >> (nmip + 1)) >= 32 && (h >> (nmip + 1)) >= 8) nmip++;
+    u32 *clut = memalign(64, 256 * 4), bytes = 0;
+    for (int l = 0; l <= nmip; l++) bytes += (u32)(w >> l) * (h >> l) / (t4 ? 2 : 1);
+    u8 *d = memalign(64, bytes);
+    if (!clut || !d) {
+        free(clut), free(d), free(out);
+        return;
+    }
+    u8 *o = d;
+    for (int l = 0; l <= nmip; l++) {
+        int lw = w >> l, lh = h >> l;
+        if (l) /* the level above halved: the average of four texels, a new colour while the 16 last, else the nearest */
+            for (int y = 0; y < lh; y++)
+                for (int x = 0; x < lw; x++) {
+                    const u8 *q = out + y * 2 * (lw * 2) + x * 2;
+                    int i0 = q[0], i1 = q[1], i2 = q[lw * 2], i3 = q[lw * 2 + 1], at = i0;
+                    if (i0 != i1 || i0 != i2 || i0 != i3) {
+                        int c[3], best = 1 << 30;
+                        for (int k = 0; k < 3; k++)
+                            c[k] = (((pal[i0] >> (k * 5)) & 31) + ((pal[i1] >> (k * 5)) & 31) + ((pal[i2] >> (k * 5)) & 31) + ((pal[i3] >> (k * 5)) & 31) + 2) / 4;
+                        for (int j = 0; j < n; j++) {
+                            int dr = (pal[j] & 31) - c[0], dg = ((pal[j] >> 5) & 31) - c[1], db = ((pal[j] >> 10) & 31) - c[2];
+                            int dd = dr * dr + dg * dg + db * db;
+                            if (dd < best) best = dd, at = j;
+                        }
+                        if (best > 12 && n < 16) pal[n] = (u16)(c[0] | c[1] << 5 | c[2] << 10 | 0x8000), at = n++;
+                    }
+                    out[y * lw + x] = (u8)at; /* (in place: the texels still to be read lie past it) */
+                }
+        if (t4)
+            for (int i = 0; i < lw * lh; i += 2) o[i >> 1] = (u8)(out[i] | out[i + 1] << 4);
+        else memcpy(o, out, (size_t)lw * lh);
+        o += lw * lh / (t4 ? 2 : 1);
+    }
+    free(out);
+    for (int i = 0; i < 256; i++) clut[i] = i < n ? c555_to_8888(pal[i] & 0x7FFF, pal[i] & 0x8000 ? 255 : 0) : 0;
+    sceKernelDcacheWritebackRange(clut, 256 * 4);
+    free(e->data);
+    e->data = d;
+    e->clut = clut;
+    e->clut_n = t4 ? 16 : (n + 7) & ~7;
+    e->psm = t4 ? GU_PSM_T4 : GU_PSM_T8;
+    e->nmip = nmip;
+    palettized_n++, mipped_n += nmip > 0;
+}
+
+/* the smaller copies swizzled like the texture itself */
+static void tex_swizzle_mips(TexEntry *e, int bpp) {
+    TexEntry l = *e;
+    for (int i = 1; i <= e->nmip; i++) {
+        l.data = (u8 *)l.data + l.bw * l.h * bpp / 8;
+        l.w >>= 1, l.bw >>= 1, l.h >>= 1;
+        tex_swizzle(&l, bpp);
+    }
+}
+
 static TexEntry *tex_convert(u32 param, u32 pltt) {
     u32 addr = (param & 0xFFFF) << 3;
     int w = 8 << ((param >> 20) & 7), h = 8 << ((param >> 23) & 7);
@@ -309,10 +402,15 @@ static TexEntry *tex_convert(u32 param, u32 pltt) {
     u32 *d = e->data;
     tex_direct(d, e->bw, t32, fmt, addr, w, h, pal);
     tex_mirror(d, e->bw, t32 ? 4 : 2, w, h, gw, gh);
-    tex_swizzle(e, t32 ? 32 : 16);
-    sceKernelDcacheWritebackRange(e->data, e->bw * gh * (t32 ? 4 : 2));
-    tex_to_vram(e, e->bw * gh * (t32 ? 4 : 2));
-    e->bytes = e->bw * gh * (t32 ? 4 : 2);
+    if (fmt == 5) tex_palettize(e);
+    int bits = t32 ? 32 : e->psm == GU_PSM_T4 ? 4 : e->psm == GU_PSM_T8 ? 8 : 16;
+    u32 bytes = 0;
+    for (int l = 0; l <= e->nmip; l++) bytes += (u32)(e->bw >> l) * (gh >> l) * bits / 8;
+    tex_swizzle(e, bits);
+    tex_swizzle_mips(e, bits);
+    sceKernelDcacheWritebackRange(e->data, bytes);
+    tex_to_vram(e, bytes);
+    e->bytes = bytes;
     tex_bytes += e->bytes;
     return e;
 }
@@ -419,6 +517,7 @@ static void pack_load(TexEntry *e, const NrMat *m, const char *name) {
     tex_bytes -= e->bytes;
     e->clut = 0;
     e->clut_n = 0;
+    e->nmip = 0;
     e->vram = 0;
     e->swz = 0;
     e->data = dst;
@@ -497,7 +596,7 @@ static void tex_smooth(TexEntry *e) {
     free(src), free(x2);
     free(e->data), free(e->clut);
     tex_bytes -= e->bytes;
-    e->clut = 0, e->clut_n = 0, e->vram = 0, e->swz = 0;
+    e->clut = 0, e->clut_n = 0, e->nmip = 0, e->vram = 0, e->swz = 0;
     e->data = dst;
     e->w = e->bw = w * 2;
     e->h = h * 2;
@@ -624,6 +723,7 @@ int r3d_ge_precompile_step(u32 budget_us) {
     pre_busy += sceKernelGetSystemTimeWide() - t;
     if (models < 0) return 1;
     struct mallinfo mi = mallinfo();
+    plat_log("precompile: %u textures as palettes so far, %u with smaller copies\n", palettized_n, mipped_n);
     plat_log("precompile: %d textures (%d textured materials of %d) of %d models in %d frames, %.0f ms of work "
              "(%.0f ms since the start); heap %d KB used of %d KB\n", pre_n, pre_fmt, pre_mats, models, pre_frames,
              pre_busy / 1000.0, (sceKernelGetSystemTimeWide() - pre_t0) / 1000.0, mi.uordblks >> 10, mi.arena >> 10);
@@ -782,10 +882,19 @@ static void tex_bind(TexEntry *t, u32 prm) {
         sceGuClutMode(GU_PSM_8888, 0, 0xFF, 0);
         sceGuClutLoad(t->clut_n / 8, t->clut);
     }
-    sceGuTexMode(t->psm, 0, 0, t->swz);
+    sceGuTexMode(t->psm, t->nmip, 0, t->swz);
     sceGuTexImage(0, t->w, t->h, t->bw, t->data);
+    if (t->nmip) { /* (only T4 ones have them: tex_palettize) */
+        u8 *a = t->data;
+        for (int l = 1; l <= t->nmip; l++) {
+            a += (t->bw >> (l - 1)) * (t->h >> (l - 1)) / 2;
+            sceGuTexImage(l, t->w >> l, t->h >> l, t->bw >> l, a);
+        }
+        if (g_tex_lod) sceGuTexLevelMode(GU_TEXTURE_CONST, (float)g_tex_lod); /* (test: one copy everywhere) */
+        else sceGuTexLevelMode(GU_TEXTURE_AUTO, 0);
+    }
     sceGuTexWrap((prm & (1 << 16)) ? GU_REPEAT : GU_CLAMP, (prm & (1 << 17)) ? GU_REPEAT : GU_CLAMP);
-    sceGuTexFilter(t->smooth ? GU_LINEAR : GU_NEAREST, t->smooth ? GU_LINEAR : GU_NEAREST);
+    sceGuTexFilter(t->nmip ? GU_NEAREST_MIPMAP_NEAREST : t->smooth ? GU_LINEAR : GU_NEAREST, t->smooth ? GU_LINEAR : GU_NEAREST);
     cur_tex = t;
 }
 
@@ -1195,6 +1304,7 @@ static void r3d_ge_draw_(float sx, float sy, float ox, float oy) {
         if (clip_was) sceGuEnable(GU_CLIP_PLANES);
         else sceGuDisable(GU_CLIP_PLANES);
     }
+    if (cur_tex && cur_tex->nmip) sceGuTexMode(cur_tex->psm, 0, 0, cur_tex->swz), sceGuTexFilter(GU_NEAREST, GU_NEAREST); /* (the 2D has no smaller copies) */
     sceGuDisable(GU_BLEND);
     tex_st(1, 1, 0, 0); /* (the 2D after it draws with the plain texture matrix) */
     sceGuDisable(GU_DEPTH_TEST);

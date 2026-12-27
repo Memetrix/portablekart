@@ -2090,7 +2090,10 @@ int main(int argc, char **argv) {
     g_wide = read_number_file("mkds_43") == 0;
     two_screens = !g_wide;
     {
-        extern int g_tex_32, g_tex_noswz, g_tex_ram;
+        extern int g_tex_32, g_tex_noswz, g_tex_ram, g_tex_nopal, g_tex_nomip, g_tex_lod;
+        g_tex_lod = (int)read_number_file("mkds_tex_lod");
+        g_tex_nopal = read_number_file("mkds_tex_nopal") != 0;
+        g_tex_nomip = read_number_file("mkds_tex_nomip") != 0;
         g_tex_32 = read_number_file("mkds_tex_32") != 0;
         g_tex_noswz = read_number_file("mkds_tex_noswz") != 0;
         g_tex_ram = read_number_file("mkds_tex_ram") != 0;

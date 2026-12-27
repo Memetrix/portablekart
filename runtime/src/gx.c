@@ -738,9 +738,10 @@ static void exec(u32 cmd, const u32 *p) {
         if ((tex_param >> 30) == 2) { /* sphere-map style texcoords from the normal */
             /* (S' T') = (S T) + (Nx Ny Nz) * M: the last TEXCOORD's S and T as the offset, not the matrix's
              * fourth row (melonDS, GBATEK); NNS centres an environment map that way, and with the matrix's
-             * row (0) the award ceremony's trophies showed the map's corner */
-            s32 s = (s32)(((s64)normal[0] * tex[0] + (s64)normal[1] * tex[4] + (s64)normal[2] * tex[8]) >> 21);
-            s32 t = (s32)(((s64)normal[0] * tex[1] + (s64)normal[1] * tex[5] + (s64)normal[2] * tex[9]) >> 21);
+             * row (0) the award ceremony's trophies showed the map's corner. The shift is the DS's 21 and 3 more:
+             * normal[] is kept with 12 fraction bits here, not the DS's 9 (with 21 the map repeated 8 times over) */
+            s32 s = (s32)(((s64)normal[0] * tex[0] + (s64)normal[1] * tex[4] + (s64)normal[2] * tex[8]) >> 24);
+            s32 t = (s32)(((s64)normal[0] * tex[1] + (s64)normal[1] * tex[5] + (s64)normal[2] * tex[9]) >> 24);
             tex_s = (s16)(s + tex_rs);
             tex_t = (s16)(t + tex_rt);
         }
